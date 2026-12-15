@@ -129,6 +129,7 @@ function arrangementSpan(expression, declarations) {
   if (node.type !== 'CallExpression') return 0;
   if (node.callee.name === 'arrange') {
     return node.arguments.reduce((sum, arg) => {
+      if (arg.type === 'SpreadElement') return sum;
       const duration = arg.type === 'ArrayExpression' ? arg.elements[0] : null;
       if (
         duration?.type !== 'Literal' ||
