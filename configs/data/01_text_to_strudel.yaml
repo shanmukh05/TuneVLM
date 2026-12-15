@@ -1,0 +1,95 @@
+# Stage 1A — Text-to-Strudel (70% Smart-Sliced Real Instrumental Audio + 30% Open T2M)
+stage_id: "01_text_to_strudel"
+slice_name: "1A_text_to_strudel"
+description: "Clean bar-aligned 20-40s instrumental tracks -> varied user prompts + Thinking + Strudel JS"
+
+# ==============================================================================
+# PHASE A: Sample Acquisition & Preparation (Zero Gemini API Spend)
+# ==============================================================================
+sample_prep:
+  target_tracks:
+    smoke: 10
+    mvp: 360        # Yields ~1,080 student rows (3 varied prompts per track)
+    full: 2000      # Yields ~6,000 student rows
+  source_shares:
+    slakh2100: 0.30
+    jamendo_maxcaps: 0.40
+    fma_large: 0.20
+    open_t2m: 0.10
+
+  smart_slice:
+    min_duration_sec: 20.0
+    max_duration_sec: 40.0
+    snap_bar_counts: [8, 12, 16, 20]
+    min_active_rms_dbfs: -28.0
+    skip_intro_max_sec: 25.0
+    run_demucs_vocal_check: true
+    min_music_to_vocal_ratio: 0.85
+
+  fma_large:
+    meta_url: "https://os.unil.cloud.switch.ch/fma/fma_metadata.zip"
+    large_zip_url: "https://os.unil.cloud.switch.ch/fma/fma_large.zip"
+    max_per_artist: 2
+    permissive_only: false
+    remotezip_workers: 12
+    central_dir_buffer_mb: 16
+    allowed_genres: ["Instrumental", "Electronic", "Experimental", "Hip-Hop", "Jazz", "Classical"]
+    excluded_genres: ["Spoken"]
+    min_instrumentalness: 0.75
+    max_speechiness: 0.10
+
+  slakh2100:
+    # Fast Hugging Face selective pull of mix.flac only (avoids 104 GB Zenodo tarball)
+    hf_repo_id: "J1mmymm/MIMuT_Data_v2"
+    hf_allow_pattern: "data/Slakh2100_redux/**/mix.flac"
+    zenodo_fallback_url: "https://zenodo.org/records/4599666/files/slakh2100_flac_redux.tar.gz?download=1"
+    use_hf_first: true
+
+  jamendo_maxcaps:
+    hf_repo_id: "amaai-lab/JamendoMaxCaps"
+    split: "train"
+    streaming: true
+    max_per_artist: 2
+    require_instrumental: true
+
+  open_t2m:
+    backend: "stable_audio_3_medium"   # "stable_audio_3_medium" (default, SOTA instrumental + batched), "stable_audio_3_small", "ace_step_1_5", or "minimax_music3"
+    batch_size: 4                      # Generate 4 distinct prompts per GPU forward pass
+    sa3_steps: 8
+    sa3_cfg_scale: 1.0
+    acestep_config: "acestep-v15-xl-turbo"
+    acestep_infer_steps: 8
+    minimax_model_id: "MiniMaxAI/MiniMax-Music3"
+    # Real open music-description datasets (text/JSON only, strictly instrumental-filtered)
+    prompt_sources:
+      midicaps:
+        share: 0.40
+        hf_repo_id: "amaai-lab/MidiCaps"
+        filename: "train.json"
+      musiccaps:
+        share: 0.30
+        hf_repo_id: "google/MusicCaps"
+        filename: "musiccaps-public.csv"
+      musicbench:
+        share: 0.30
+        hf_repo_id: "amaai-lab/MusicBench"
+        filename: "MusicBench_train.json"
+
+# ==============================================================================
+# PHASE B: Gemini Teacher Strudel Generation & Audio-Feedback Refinement
+# ==============================================================================
+teacher_gen:
+  thinking_level: "low"
+  refine_thinking_level: "low"
+  task_prompt_file: "wf_a_text_to_strudel.md"
+  refine_prompt_file: "wf_a_refine.md"
+  prompts_per_track: 3
+  prompt_style_weights:
+    simple_short: 0.15
+    casual_conversational: 0.20
+    vibe_poetic: 0.15
+    detailed_producer: 0.20
+    very_specific_constraint: 0.15
+    verbose_narrative: 0.15
+  max_refinement_loops: 1
+  mini_batch_size: 250

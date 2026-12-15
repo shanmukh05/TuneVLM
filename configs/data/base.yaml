@@ -1,0 +1,97 @@
+# TuneLM V2 — Shared Base Configuration (merged with each stage YAML)
+version: "2.0"
+
+# Active run tier: "smoke" (5-10 samples/stage), "mvp" (2,600 rows), or "full" (10,000 rows)
+tier: "mvp"
+
+paths:
+  # Local root is only used for local smoke tests; Modal uses /vol/tunelm-v2-data
+  data_root: "datasets/v2"
+  modal_data_root: "/vol/tunelm-v2-data"
+  strudel_docs: "assets/strudel_llms.txt"
+  sound_catalog: "configs/registry/sounds.yaml"
+  prompts_dir: "prompts"
+  pricing_config: "configs/data/pricing.yaml"
+  strudel_asset_cache: ".cache/strudel-assets"
+
+modal:
+  app_name: "tunelm-v2-data"
+  data_volume: "tunelm-v2-data"
+  hf_cache_volume: "tunelm-v2-hf-cache"
+  strudel_cache_volume: "tunelm-v2-strudel-cache"
+  hf_secret: "huggingface-secret"
+  gemini_secret: "gemini-secret"
+  youtube_cookies_secret: "youtube-cookies"
+  cpu_workers: 8
+  gpu_embed: "L4"
+  gpu_demucs: "L4"
+  gpu_vlm: "L4"
+  gpu_t2m_minimax: "A100-40GB"
+  gpu_t2m_acestep: "L4"
+  gpu_midi: "L40S"
+  gpu_eval: "L4"
+
+huggingface:
+  # Auto-resolves to "<your-hf-username>/code2music-omni" via HF_TOKEN if no "/" is given
+  private_dataset_repo: "code2music-omni"
+  private: true
+  default_branch: "main"
+  auto_push_on_tiers: ["full"]   # Automatically push each stage on full runs (or pass --push-hf)
+
+audio:
+  min_duration_sec: 20.0
+  max_duration_sec: 40.0
+  target_sample_rate: 44100
+  min_rms_dbfs: -38.0
+  max_peak_dbfs: -0.1
+  max_silence_ratio: 0.25
+  demucs_model: "htdemucs"
+  min_music_dbfs: -32.0
+  min_music_to_vocal_ratio: 0.50
+
+teacher:
+  # Step 1 (Audio + MuScriptor MIDI Sheet -> Strudel JS): gemini-4-neon (low)
+  model: "gemini-4-neon"
+  thinking_level: "low"          # Base Call-1 Audio+MIDI->Strudel thinking level (free-form)
+  refine_thinking_level: "low"   # Pass-2 targeted audio-diff repair thinking level (free-form)
+  # Step 2 (Verified Strudel -> Student <think> + Prompts): gemini-3.8-flash (low, 4x cheaper than Neon)
+  enrich_model: "gemini-3.8-flash"
+  enrich_thinking_level: "low"   # Call-2 Verified Strudel -> <think> + prompts
+  use_midi_guide: true           # Inject aligned Path B v2 MuScriptor MIDI duration+accent sheet into Call-1 when .mid exists
+  execution_mode: "batch"        # "batch" (50% cheaper) or "realtime" (fast smoke tests)
+  mini_batch_size: 250           # Larger shards keep Gemini Batch implicit prefix cache warm (~94% hit)
+  max_concurrent_batches: 6
+  poll_interval_sec: 60
+  max_output_tokens: 32768       # Thinking tokens count toward this cap; 32K prevents truncation ($0 unused cost)
+  # Gemini 4 Neon/Carbon MUST omit temperature, top_p, and top_k
+  omit_sampling_params: true
+  # Audio-feedback refinement loop (max_refinement_loops=2 -> up to 3 total attempts)
+  max_refinement_loops: 1
+  refinement_realtime_threshold: 0   # Keep 100% of refinement calls on 50% cheaper Batch API
+  use_explicit_cache: false          # gemini-4-neon uses implicit prefix caching (90-96% hit); explicit caches.create returns 400
+  explicit_cache_ttl_sec: 28800      # 8h cache TTL if switched to a model supporting explicit caches
+  strip_non_audio_docs: true         # Gently strip non-audio browser/MIDI/Hydra sections (~30.5K -> ~24.8K tok)
+  # Keep rendered WAVs only temporarily during scoring to save disk space
+  delete_rendered_wavs_after_scoring: true
+  keep_audit_wav_limit: 50
+
+verification:
+  verifier_timeout_sec: 12.0
+  render_timeout_sec: 120.0
+  max_bpm_error_pct: 5.0
+  min_chroma_cosine: 0.55
+  min_onset_env_corr: 0.25
+  min_energy_env_corr: 0.30
+  min_clap_audio_sim: 0.45
+  min_mert_audio_sim: 0.55
+  min_clap_text_sim: 0.30
+  max_cut_onset_delta_ms: 250.0
+  composite_pass_threshold: 0.60
+  composite_floor_threshold: 0.50
+  composite_weights:
+    bpm: 0.15
+    chroma: 0.20
+    onset_corr: 0.15
+    energy_corr: 0.10
+    clap_audio: 0.20
+    mert_audio: 0.20

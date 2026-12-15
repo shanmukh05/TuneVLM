@@ -1,0 +1,104 @@
+# Stage 2A — Image-to-Strudel (95% Realistic Photography/Scenes + Open VLM + Open T2M on Modal)
+stage_id: "03_image_to_strudel"
+slice_name: "2A_image_to_strudel"
+description: "Diverse realistic images -> Open VLM music brief -> 20-40s Open T2M instrumental -> Strudel JS"
+
+# ==============================================================================
+# PHASE A: Realistic Image Curation, VLM Captioning & Open T2M Synthesis ($0 API)
+# ==============================================================================
+sample_prep:
+  candidate_pool_size:
+    smoke: 60
+    mvp: 4000
+    full: 14000
+  target_pairs:
+    smoke: 10
+    mvp: 650
+    full: 2300
+
+  # 95% realistic photography/scenes + optional 5% WikiArt (Stylebreeder removed)
+  image_sources:
+    unsplash_lite:
+      share: 0.15
+      hf_repo_id: "1aurent/unsplash-lite"
+      split: "train"
+      streaming: true
+    pexels_sharp:
+      share: 0.15
+      hf_repo_id: "opendiffusionai/pexels-janpf-sharp"
+      split: "train"
+      streaming: true
+    sun397:
+      share: 0.25
+      hf_repo_id: "1aurent/SUN397"
+      split: "train"
+      streaming: true
+    coco_candid:
+      share: 0.20
+      hf_repo_id: "detection-datasets/coco"
+      split: "train"
+      streaming: true
+    emoset_118k:
+      share: 0.20
+      hf_repo_id: "Woleek/EmoSet-118K"
+      split: "train"
+      streaming: true
+      emotions: ["amusement", "anger", "awe", "contentment", "disgust", "excitement", "fear", "sadness"]
+    wikiart:
+      share: 0.05     # Set to 0.0 for 100% realistic photos
+      hf_repo_id: "huggan/wikiart"
+      split: "train"
+      streaming: true
+
+  image_quality:
+    min_side_px: 300
+    save_max_side_px: 512
+    jpeg_quality: 88
+    min_aspect_ratio: 0.4
+    max_aspect_ratio: 2.5
+    min_laplacian_var: 35.0
+
+  clustering:
+    embedding_model: "google/embeddinggemma-2"
+    truncate_dim: 256
+    max_soft_tokens: 70
+    num_clusters: 150
+    min_dedup_dist: 0.08
+    batch_size: 16
+
+  vlm_captioner:
+    model_id: "Qwen/Qwen2.5-VL-7B-Instruct"   # Or "google/gemma-4-12B"
+    max_new_tokens: 384
+    batch_size: 8
+    min_duration_sec: 20.0
+    max_duration_sec: 40.0
+
+  t2m_synthesis:
+    backend: "stable_audio_3_medium"         # "stable_audio_3_medium" (default, SOTA instrumental + batched), "stable_audio_3_small", "ace_step_1_5", or "minimax_music3"
+    batch_size: 4                            # Generate 4 distinct image tracks per GPU forward pass
+    sa3_steps: 8
+    sa3_cfg_scale: 1.0
+    acestep_config: "acestep-v15-xl-turbo"
+    acestep_infer_steps: 8
+    minimax_model_id: "MiniMaxAI/MiniMax-Music3"
+    min_rms_dbfs: -38.0
+    run_demucs_vocal_check: true
+    min_music_to_vocal_ratio: 2.2
+    drop_bottom_alignment_quantile: 0.15     # Drop bottom 15% on EmbeddingGemma-2 image-audio sim
+
+# ==============================================================================
+# PHASE B: Gemini Teacher Distillation & Audio-Feedback Refinement
+# ==============================================================================
+teacher_gen:
+  thinking_level: "low"
+  refine_thinking_level: "low"
+  task_prompt_file: "wf_b_image_to_strudel.md"
+  refine_prompt_file: "wf_b_refine.md"
+  minimal_prompt_share: 0.40
+  complementary_text_share: 0.60
+  complementary_style_weights:
+    casual_nudge: 0.35
+    producer_spec: 0.35
+    strict_constraint: 0.30
+  max_refinement_loops: 1
+  mini_batch_size: 250

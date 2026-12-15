@@ -1,0 +1,119 @@
+# Stage 2B — Video-to-Strudel (60% Diverse Real-World Pexels Video + VLM + Stable Audio 3 Medium | 40% Strict-Filtered VidMuse)
+stage_id: "04_video_to_strudel"
+slice_name: "2B_video_to_strudel"
+description: "60% title-clustered Pexels real-world videos scored with Stable Audio 3 Medium + 40% low-Demucs-change VidMuse -> Cut-aligned Strudel JS"
+
+# ==============================================================================
+# PHASE A: Hybrid Video Acquisition, Strict Cleanliness Filtering & Scoring ($0 Gemini)
+# ==============================================================================
+sample_prep:
+  target_clips:
+    smoke: 10
+    mvp: 250
+    full: 1000
+
+  source_shares:
+    pexels_real: 0.60      # Title/description-clustered Pexels-400k + ITOCJ/pexelvideos -> VLM -> Stable Audio 3 Medium
+    vidmuse_clean: 0.40    # Strictly filtered VidMuse (minimal Demucs change, zero silence holes)
+
+  # --- Source A (60%): Diverse Real-World Pexels Videos ---
+  pexels_real:
+    hf_repos:
+      pexels_400k:
+        repo_id: "jovianzm/Pexels-400k"
+        filename: "pexels_400k.parquet"
+        share: 0.60
+      itocj_pexelvideos:
+        repo_id: "ITOCJ/pexelvideos"
+        filename: "PexelVideos.parquet.gzip"
+        share: 0.40
+    metadata_pool_size:
+      smoke: 400
+      mvp: 4000
+      full: 12000
+    min_duration_sec: 20.0
+    max_duration_sec: 40.0
+    source_max_duration_sec: 65.0
+    download_workers: 8
+    download_oversample_factor: 1.45
+    prune_raw_mp4_after_extract: true
+    scenario_clustering:
+      embedding_model: "google/embeddinggemma-2"
+      truncate_dim: 256
+      num_clusters: 120
+      min_dedup_dist: 0.10
+      batch_size: 64
+    vlm_captioner:
+      model_id: "Qwen/Qwen2.5-VL-7B-Instruct"
+      prompt_file: "vlm_video_to_music_brief.md"
+      max_keyframes: 6
+      max_new_tokens: 384
+    t2m_synthesis:
+      backend: "stable_audio_3_medium"
+      batch_size: 4
+      sa3_steps: 8
+      sa3_cfg_scale: 1.0
+      min_rms_dbfs: -34.0
+      run_demucs_vocal_check: true
+      min_music_to_vocal_ratio: 2.2
+      drop_bottom_alignment_quantile: 0.15
+
+  # --- Source B (40%): Strictly Filtered VidMuse (minimal change after Demucs) ---
+  hf_repo_id: "HKUSTAudio/VidMuse-V2M-Dataset"
+  split_by_tier:
+    smoke: "V2M-bench"
+    mvp: "V2M-bench"
+    full: "V2M-20k.txt"
+  candidate_pool_size:
+    smoke: 30
+    mvp: 300
+    full: 3500
+
+  download:
+    workers: 6
+    max_height: 480
+    raw_window_start: "0:10"
+    raw_window_end: "1:30"
+    prune_raw_mp4_after_extract: true
+
+  smart_clip:
+    min_duration_sec: 20.0
+    max_duration_sec: 40.0
+    min_internal_cuts: 2
+    max_internal_cuts: 10
+    scenedetect_threshold: 27.0
+    extract_fps: 1.0
+    frame_max_side_px: 512
+    frame_jpeg_quality: 85
+
+  demucs:
+    model_name: "htdemucs"
+    min_music_dbfs: -28.0
+    min_music_to_vocal_ratio: 3.0       # Strict: reject dialogue/voiceover trailers
+    min_clean_energy_retention: 0.995   # Strict: <0.5% RMS removed by Demucs (virtually zero change!)
+    max_quiet_frame_fraction: 0.15      # Strict: reject clips with awkward trailer silence holes
+    min_harmonic_ratio: 0.30            # Reject pure-explosion/SFX clips with no musical harmony
+
+  clustering:
+    embedding_model: "google/embeddinggemma-2"
+    embed_mode: "video"
+    truncate_dim: 256
+    video_fps: 0.5
+    video_max_frames: 8
+    max_soft_tokens: 70
+    num_clusters: 120
+    min_dedup_dist: 0.08
+    batch_size: 4
+
+# ==============================================================================
+# PHASE B: Gemini Teacher Cut-Aligned Strudel Generation & Refinement
+# ==============================================================================
+teacher_gen:
+  thinking_level: "low"
+  refine_thinking_level: "low"
+  task_prompt_file: "wf_c_video_to_strudel.md"
+  refine_prompt_file: "wf_c_refine.md"
+  minimal_prompt_share: 0.40
+  director_text_share: 0.60
+  max_refinement_loops: 1
+  mini_batch_size: 250

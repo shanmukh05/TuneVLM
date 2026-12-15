@@ -1,7 +1,0 @@
-schema_version: 2
-name: LiquidAI/LFM3-1.7B
-revision: 1da06bec6a819da10b54c67e5c90972b46d81871
-dtype: bfloat16
-max_length: 6144
-trust_remote_code: true
-attention: sdpa

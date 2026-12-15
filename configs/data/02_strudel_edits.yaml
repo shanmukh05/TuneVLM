@@ -1,0 +1,27 @@
+# Stage 1B — Multi-Turn Strudel Edits & Self-Repair
+stage_id: "02_strudel_edits"
+slice_name: "1B_strudel_edits"
+description: "AST corruptions of verified Slice 1A scripts + harvested real repair pairs -> Multi-turn edit data"
+
+sample_prep:
+  source_stage: "01_text_to_strudel"
+  target_pairs:
+    smoke: 10
+    mvp: 300
+    full: 1200
+  # Blend real Round 0 -> Round 1/2 failure-to-fix pairs with deterministic AST mutations
+  harvested_repair_share: 0.35
+  ast_mutation_weights:
+    strip_form_mask: 0.25         # Remove .mask()/when() -> ask to add dynamic build/drop
+    harsh_filter_mix: 0.20        # Push .hpf() harsh or break .gain() balance -> ask to fix mix
+    wrong_tempo: 0.15             # Shift setcpm() off -> ask to change groove speed/energy
+    thin_arrangement: 0.20        # Drop bass or drums layer -> ask to add missing instrument layer
+    syntax_or_sound_bug: 0.20     # Introduce real JS/mini-notation or unknown sound error -> self-repair
+
+teacher_gen:
+  thinking_level: "low"
+  refine_thinking_level: "low"
+  task_prompt_file: "wf_1b_strudel_edits.md"
+  mini_batch_size: 100
+  max_refinement_loops: 0          # v2_code is already verified from Stage 1A; only prompt + thinking generated
+  require_audiobox_improvement: true

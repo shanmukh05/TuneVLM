@@ -1,0 +1,32 @@
+# Stage 3A — Unlabeled Multimodal GRPO RL Pool
+stage_id: "06_rl_pool"
+slice_name: "3A_rl_pool"
+description: "Disjoint Song Describer prompts + held-out realistic images + held-out silent Pexels videos for GRPO"
+
+sample_prep:
+  target_items:
+    smoke: 15
+    mvp: 400
+    full: 1500
+  modality_shares:
+    text_only: 0.50
+    image_and_text: 0.30
+    video_and_text: 0.20
+  song_describer_hf_repo: "UGLabs/song_describer"
+  song_describer_hf_file: "data/train-00000-of-00001.parquet"
+  song_describer_url: "https://zenodo.org/records/10072001/files/song_describer.csv?download=1"
+  image_source_stage: "03_image_to_strudel"
+  video_source_stage: "04_video_to_strudel"
+  disjoint_seed: 9001
+  video_download_workers: 6
+  disjoint_from_stages:
+    - "01_text_to_strudel"
+    - "03_image_to_strudel"
+    - "04_video_to_strudel"
+
+teacher_gen:
+  # Optional lightweight prompt normalization/expansion (no Strudel code generated for RL pool)
+  enabled: false
+  thinking_level: "low"
+  task_prompt_file: "wf_3a_rl_prompts.md"
+  mini_batch_size: 100

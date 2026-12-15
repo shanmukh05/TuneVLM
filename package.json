@@ -1,5 +1,5 @@
 {
-  "name": "tunelm-verifier",
+  "name": "tunelm-strudel-runtime",
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-or-later",
@@ -8,8 +8,7 @@
   },
   "scripts": {
     "postinstall": "node verifier/patch-kabelsalat.mjs",
-    "build:web": "node web/build.mjs",
-    "dev:web": "npm run build:web && node --env-file-if-exists=.env.local web/preview.mjs"
+    "check:verifier": "node --check verifier/ast.mjs && node --check verifier/runtime.mjs && node --check verifier/render.mjs"
   },
   "dependencies": {
     "@strudel/core": "1.2.6",
@@ -20,8 +19,7 @@
     "@strudel/webaudio": "1.2.6",
     "acorn": "8.15.0",
     "acorn-walk": "8.3.4",
-    "markdown-it": "15.0.3",
-    "node-web-audio-api": "1.0.8",
+    "node-web-audio-api": "2.3.0",
     "superdough": "1.2.6"
   },
   "devDependencies": {

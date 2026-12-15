@@ -1,0 +1,2506 @@
+# Strudel (strudel.cc) — Complete LLM & Dataset Reference (llms.txt)
+
+> Strudel is a web-based live coding music environment porting the TidalCycles algorithmic pattern language to JavaScript (https://strudel.cc/). This `llms.txt` consolidates the complete official Strudel documentation—Workshop, Mini-Notation, Coding Syntax, Making Sound (Samples, Synths, Audio Effects, MIDI/OSC/MQTT), all 11 Pattern Function categories, Music Theory & Internals (Cycles, Pitch, Voicings, Pattern Alignment, Xenharmonic, Strudel vs Tidal), Composition Recipes, Visual Feedback, Integrations (Mondo Notation, Hydra, CSound, Input Devices, Device Motion, Offline PWA), FAQ, and Reference—structured for RAG chunking, LLM code generation, and synthetic dataset creation.
+
+## Retrieval Index & Canonical Documentation Map
+
+- **Part 1 — LLM Code-Generation & Dataset Rules**: Critical syntax, execution, and musical-form rules for generating bug-free Strudel code.
+- **Part 2 — Workshop & Getting Started**: Core tutorial progression, REPL shortcuts, drums, notes, effects, signals, and pattern transforms.
+  - https://strudel.cc/workshop/getting-started/
+  - https://strudel.cc/workshop/first-sounds/
+  - https://strudel.cc/workshop/first-notes/
+  - https://strudel.cc/workshop/first-effects/
+  - https://strudel.cc/workshop/pattern-effects/
+  - https://strudel.cc/workshop/recap/
+- **Part 3 — Mini-Notation, Coding Syntax & Core Theory**: All mini-notation symbols, JS chaining & `register()`, cycles/BPM math, pitch/MIDI, voicing dictionaries, pattern alignment (`in`/`out`/`mix`/`squeeze`/`reset`/`restart`), xenharmonic/microtonal tuning, and Strudel vs TidalCycles.
+  - https://strudel.cc/learn/mini-notation/
+  - https://strudel.cc/learn/code/
+  - https://strudel.cc/understand/cycles/
+  - https://strudel.cc/understand/pitch/
+  - https://strudel.cc/understand/voicings/
+  - https://strudel.cc/technical-manual/alignment/
+  - https://strudel.cc/learn/xen/
+  - https://strudel.cc/learn/strudel-vs-tidal/
+- **Part 4 — Making Sound (Samples, Synths, Audio Effects, MIDI/OSC/MQTT)**: Default sample maps, drum banks, Shabda, sampler slicing, waveforms, additive/FM/wavetable/ZZFX synthesis, exact WebAudio signal chain order, orbits, ducking, filters, envelopes, delay/reverb, MIDI I/O, SuperDirt OSC, and MQTT.
+  - https://strudel.cc/learn/samples/
+  - https://strudel.cc/learn/synths/
+  - https://strudel.cc/learn/effects/
+  - https://strudel.cc/learn/input-output/
+- **Part 5 — Pattern Functions (All 11 Categories)**: Introduction, Creating Patterns, Time Modifiers, Control Parameters, Signals, Random Modifiers, Conditional Modifiers, Accumulation Modifiers, LFOs, Tonal Functions, and Stepwise Functions.
+  - https://strudel.cc/learn/time-modifiers/
+  - https://strudel.cc/learn/signals/
+  - https://strudel.cc/learn/random-modifiers/
+  - https://strudel.cc/learn/conditional-modifiers/
+  - https://strudel.cc/learn/accumulation/
+  - https://strudel.cc/learn/tonal/
+  - https://strudel.cc/learn/stepwise/
+- **Part 6 — Composition Recipes, Visual Feedback, Integrations, FAQ & Extra Reference**: Arpeggios, break chopping, basslines, wavetables, pianoroll/punchcard/scope/spiral widgets, music metadata (`@title`, `@by`, `@license`), Mondo Notation, Hydra, CSound, Gamepad/MIDI/Keyboard inputs, Device Motion, Offline PWA, Pattern internals, FAQ, and additional Reference APIs (`K()`, buses, `.FX()`, `seqPLoop`, etc.).
+  - https://strudel.cc/recipes/recipes/
+  - https://strudel.cc/learn/visual-feedback/
+  - https://strudel.cc/learn/metadata/
+  - https://strudel.cc/learn/mondo-notation/
+  - https://strudel.cc/learn/hydra/
+  - https://strudel.cc/learn/csound/
+  - https://strudel.cc/learn/input-devices/
+  - https://strudel.cc/learn/devicemotion/
+  - https://strudel.cc/learn/pwa/
+  - https://strudel.cc/technical-manual/patterns/
+  - https://strudel.cc/learn/faq/
+  - https://strudel.cc/reference/
+
+---
+
+## Part 1: LLM Code-Generation & Dataset Creation Quick Rules
+
+1. **String Quote Semantics**: Use `"..."` (single-line) or `` `...` `` (multi-line) for Mini-Notation patterns. Use `'...'` (single quotes) for plain JavaScript strings that must NOT be parsed as mini-notation (e.g., `.dict('ireal')`, `.bank('RolandTR909')`, `.markcss('text-decoration:underline')`).
+2. **Structure Comes From the Left**: In chained calls, rhythmic timing comes from the leftmost pattern by default (`in` alignment). Write `note("c a f e").s("piano")` (4 notes), NOT `s("piano").note("c a f e")` (triggers only 1 note).
+3. **`note` vs `n` Are NOT Aliases**: `note("c3 e3 g3")` or `note("60 64 67")` specifies absolute pitches (note names or MIDI numbers). `n("0 2 4")` selects an index into a `.scale(...)`, `.chord(...).voicing()`, or sample bank (`.s("hh").n("0 1 2 3")`). By contrast, `s()` and `sound()` ARE aliases.
+4. **Tempo Math (`setcpm` / `setcps`)**: Strudel has no native bar unit—only cycles (default 0.5 CPS = 30 CPM = 120 BPM in 4/4). Use `setcpm(bpm / beats_per_cycle)` (e.g., `setcpm(124/4)` for 124 BPM in 4/4).
+5. **Multi-Track Layering**: Either wrap tracks in `stack(pat1, pat2, ...)` or prefix independent statements with `$:` (`_$:` mutes a track).
+6. **Single-Use Effects Override**: In the default WebAudio signal chain, calling the same effect twice (e.g., `.lpf(100).distort(2).lpf(800)`) overrides the first value rather than inserting two stages. Use `.FX(...)` for custom ordered effect chains.
+7. **Multi-Bar Song Structure**: Avoid static 1-bar loops by using `.mask("<0!4 1!12>")`, `when("<0!7 1>", fn)`, `arrange([4, intro], [16, main])`, or `pick` / `pickRestart` for song sections.
+8. **Decimals with `@` and `?`**: Elongation decimals require a leading zero (`@0.5`); bare `?` drops 50% of events, while `?0.2` drops 20%.
+9. **Licensing & Dataset Ethics**: Strudel itself is AGPLv3; community-contributed tracks carry separate licenses (`// @license ...`) and must not be scraped for AI training without permission.
+---
+
+## Part 2: Strudel Workshop & Getting Started
+
+### 2.1 Getting Started & Reference Demo
+Source: https://strudel.cc/workshop/getting-started/
+
+- **Runtime**: Web-based live coding environment implementing TidalCycles in JavaScript (initiated by Alex McLean and Felix Roos in 2022; major contributors/maintainers include Jade Rowland and Aria). Runs natively in the browser via Web Audio API with no installation required, and also outputs MIDI/OSC.
+- **Reference Demo (`"coastline" @by eddyflux`, `@version 1.0`)**: Demonstrates sample loading, `setcps`, chord voicings, nested `stack`, `.struct`, `.mask`, `.early`, `.late`, `.offset`, `.voicing`, `.set`, `.mode`, `.anchor`, `.segment`, `.clip`, `.phaser`, `.shape`, `.fm`, `.lpf`, `.lpq`, `.size`, `.rarely`, `ply`, `.chunk`, `fast`, Euclidean rhythms, and signals (`rand`, `sine`, `perlin`):
+
+```js
+// "coastline" @by eddyflux
+// @version 1.0
+samples('github:eddyflux/crate')
+setcps(.75)
+let chords = chord("<Bbm9 Fm9>/4").dict('ireal')
+stack(
+  stack( // DRUMS
+    s("bd").struct("<[x*<1 2> [~@3 x]] x>"),
+    s("~ [rim, sd:<2 3>]").room("<0 .2>"),
+    n("[0 <1 3>]*<2!3 4>").s("hh"),
+    s("rd:<1!3 2>*2").mask("<0 0 1 1>/16").gain(.5)
+  ).bank('crate')
+  .mask("<[0 1] 1 1 1>/16".early(.5))
+  , // CHORDS
+  chords.offset(-1).voicing().s("gm_epiano1:1")
+  .phaser(4).room(.5)
+  , // MELODY
+  n("<0!3 1*2>").set(chords).mode("root:g2")
+  .voicing().s("gm_acoustic_bass"),
+  chords.n("[0 <4 3 <2 5>>*2](<3 5>,8)")
+  .anchor("D5").voicing()
+  .segment(4).clip(rand.range(.4,.8))
+  .room(.75).shape(.3).delay(.25)
+  .fm(sine.range(3,8).slow(8))
+  .lpf(sine.range(500,1000).slow(8)).lpq(5)
+  .rarely(ply("2")).chunk(4, fast(2))
+  .gain(perlin.range(.6, .9))
+  .mask("<0 1 1 0>/16")
+)
+.late("[0 .01]*4").late("[0 .01]*2").size(4)
+```
+
+### 2.2 First Sounds & Drum Programming
+Source: https://strudel.cc/workshop/first-sounds/
+
+- **REPL Shortcuts**: `ctrl + enter` evaluates/plays; `ctrl + .` stops playback.
+- **Default Cycle**: 2 seconds long (`30` CPM = `120/4`). Set tempo with `setcpm(bpm / beats_per_cycle)`.
+- **Core Sound Functions**:
+  - `sound(pat)` / `s(pat)`: Plays built-in samples (`insect`, `wind`, `jazz`, `metal`, `east`, `crow`, `casio`, `space`, `numbers`, drums).
+  - Sample index `:x` (0-based, defaults to `:0`), or separate via `n("0 1 [4 2] 3*2").sound("jazz")`.
+  - Drum abbreviations: `bd` (bass drum), `sd` (snare), `rim` (rimshot), `hh` (hihat), `oh` (open hihat), `lt`/`mt`/`ht` (low/mid/high tom), `rd` (ride), `cr` (crash), `cp` (clap), `perc` (percussion).
+  - `.bank(name)`: Selects drum machine banks (`RolandTR909`, `AkaiLinn`, `RhythmAce`, `RolandTR808`, `RolandTR707`, `ViscoSpaceDrum`, `RolandTR505`, `RolandCompurhythm1000`, `CasioRZ1`).
+
+```js
+// Classic house
+sound("bd*4, [- cp]*2, [- hh]*4").bank("RolandTR909")
+
+// 16-step sequencer style using template literals
+setcpm(88/4)
+sound(`
+  [- - - - ] [- - - - ] [- - - - ] [- - oh:1 - ],
+  [hh hh hh hh] [hh hh hh hh] [hh hh hh hh] [hh hh - - ],
+  [- - - - ] [cp - - - ] [- - - - ] [~ cp - - ],
+  [bd bd - - ] [- - bd - ] [bd bd - bd ] [- - - - ]
+`).bank("RolandTR808")
+```
+
+### 2.3 First Notes, Scales & Multi-Track Shortcuts
+Source: https://strudel.cc/workshop/first-notes/
+
+- **Pitch (`note`)**: Accepts MIDI numbers (`note("48 52 55 59")`, decimals like `55.5` for microtones) or scientific pitch (`a`–`g`, `b` flat, `#` sharp, octave `1`–`8`, e.g., `note("c2 e3 g4 b5")`).
+- **Built-in Pitched & GM Sounds**: `piano`, `sawtooth`, `square`, `triangle`, `gm_electric_guitar_muted`, `gm_acoustic_bass`, `gm_voice_oohs`, `gm_blown_bottle`, `gm_xylophone`, `gm_synth_bass_1`, `gm_synth_strings_1`, `gm_accordion`, `gm_epiano1`.
+- **Scales (`n` + `.scale`)**: Format `"Root[Octave]:mode[:modifier]"` (e.g., `C:minor`, `D:dorian`, `G:mixolydian`, `A2:minor:pentatonic`). `.scale(...)` can itself be patterned:
+
+```js
+setcpm(60)
+n("<[4@2 4] [5@2 5] [6@2 6] [5@2 5]>*2")
+  .scale("<C2:mixolydian F2:mixolydian>/4")
+  .sound("gm_acoustic_bass")
+```
+
+- **Multi-Track Shortcuts**: `$:` plays a track in parallel; `_$:` mutes it.
+
+```js
+$: note("<[c2 c3]*4 [bb1 bb2]*4 [f2 f3]*4 [eb2 eb3]*4>")
+  .sound("gm_synth_bass_1").lpf(800)
+$: sound("bd*4, [~ <sd cp>]*2, [~ hh]*4").bank("RolandTR909")
+```
+
+### 2.4 First Effects & Signal Modulation
+Source: https://strudel.cc/workshop/first-effects/
+
+- **Core Effects**: `.lpf(freq)` (low-pass filter), `.vowel("<a e i o>")` (formant filter), `.gain(val)` (dynamics), `.attack(t)`/`.decay(t)`/`.sustain(lvl)`/`.release(t)` or `.adsr("a:d:s:r")`, `.delay("lvl:time:fb")`, `.room(val)` (reverb), `.pan(0..1)`, `.speed(val)` (negative reverses sample), `.hush()` (silences pattern).
+- **Time Modifiers**: `.fast(n)` and `.slow(n)` accept patterned arguments (`fast("<1 [2 4]>")`).
+- **Continuous Signals**: `sine`, `saw`, `square`, `tri`, `rand`, `perlin` (default `0..1`). Scale with `.range(min, max)` and adjust speed with `.slow(n)` / `.fast(n)`:
+
+```js
+note("<[c2 c3]*4 [bb1 bb2]*4 [f2 f3]*4 [eb2 eb3]*4>")
+  .sound("sawtooth")
+  .lpf(sine.range(100, 2000).slow(4))
+```
+
+### 2.5 Pattern Effects & Transformations
+Source: https://strudel.cc/workshop/pattern-effects/
+
+- `.rev()`: Reverses pattern per cycle.
+- `.jux(fn)`: Plays original in left channel (`pan(0)`) and transformed copy in right channel (`pan(1)`).
+- `.color(pat)`: Sets highlight color (`"cyan"`, `"magenta"`, `"yellow"`).
+- `.slow("0.5,1,1.5")`: Comma-separated speeds create polytempo layers.
+- `.add(pat)`: Adds numeric offsets (semitones on `note()`, scale degrees on `n()` + `.scale()`).
+- `.ply(n)`: Repeats each event `n` times in place (`ply("<1 2 1 3>")`).
+- `.off(time, x => ...)`: Layers a time-shifted, transformed copy (chainable and nestable):
+
+```js
+s("bd sd [rim bd] sd,[~ hh]*4").bank("CasioRZ1")
+  .off(2/16, x=>x.speed(1.5).gain(.25)
+    .off(3/16, y=>y.vowel("<a e i o>*8")))
+```
+
+### 2.6 Workshop Recap Cheat Sheet
+Source: https://strudel.cc/workshop/recap/
+
+- **Mini-Notation**: space (sequence), `:x` (sample number), `~`/`-` (rest), `[]` (sub-sequence), `[[]]` (nested), `*` (fast), `/` (slow), `,` (parallel), `<>` (alternate per cycle), `@` (elongate), `!` (replicate).
+- **Functions**: `sound`, `bank`, `n`, `note`, `scale`, `$:`, `lpf`, `vowel`, `gain`, `delay`, `room`, `pan`, `speed`, `range`, `setcpm`, `fast`, `slow`, `rev`, `jux`, `add`, `ply`, `off`.
+---
+
+## Part 3: Mini-Notation, Coding Syntax & Core Theory
+
+### 3.1 Mini-Notation Syntax & Operators
+Sources: https://strudel.cc/learn/mini-notation/ , https://strudel.cc/learn/faq/
+
+| Symbol / Syntax | Behavior & Rules | Example |
+| :--- | :--- | :--- |
+| **`"..."`** / **`` `...` ``** | Single-line / multi-line mini-notation strings. | `note("c e g b")` |
+| **`'...'`** | Standard JS string (NOT parsed as mini-notation). | `.dict('ireal')` |
+| **` ` (space)** | Separates sequential events squeezed into 1 cycle. | `note("c e g b")` |
+| **`~`** or **`-`** | Rest / silence occupying one step. | `note("[b4 [~ c5] d5 e5]")` |
+| **`x`** | Non-silence trigger (any non-silence symbol works in `struct`). | `.struct("x ~ x ~")` |
+| **`[...]`** | Subdivides time; nested events fit within 1 parent slot. | `note("e5 [b4 c5] d5 [c5 b4 [d5 e5]]")` |
+| **`.` (foot)** | Divides equal rhythmic parts as shorthand for `[]`. | `"1 6 7 8 . 2 . 3 . 4"` = `"[1 6 7 8] 2 3 4"` |
+| **`<...>`** | Alternates one item per cycle (`[a b c d]/4` = `<a b c d>`). | `note("<e5 b4 d5 c5>*8")` |
+| **`{...}%N`** | Legacy polyrhythmic syntax (`{a b c}%4` = `<a b c>*4`). | `"{a b c}%4"` |
+| **`,`** | Parallel / polyphony (`stack()`). Wrap chords in `[]` when sequencing. | `note("<[g3,b3,e4] [a3,c3,e4]>*2")` |
+| **`*N`** / **`/N`** | Speed up (`fast(N)`) / slow down (`slow(N)`); accepts decimals (`*2.75`). | `note("[e5 b4 d5 c5]*2")` |
+| **`!N`** | Replicates an event `N` times without speeding up. | `note("<[g3,b3,e4]!2 [a3,c3,e4]>*2")` |
+| **`@N`** / **`@`** / **`_`** | Elongates temporal weight (default `1`; decimals need leading `0` like `@0.5`; `c @ @` = `c _ _` = `c@3`). | `note("<[g3,b3,e4]@2 [a3,c3,e4]>*2")` |
+| **`?`** / **`?P`** | Random removal (degrade): `?` = 50% drop; `?0.1` = 10% drop. | `note("[g3,b3,e4]*8?0.1")` |
+| **`\|`** | Random choice once per cycle (`chooseCycles()`). | `note("[g3,b3,e4] \| [a3,c3,e4]")` |
+| **`:`** | Separates multiple parameters into a list (ADSR, filter:q, sample index). | `adsr(".1:.1:.5:.2")`, `s("gm_tremolo_strings:3")` |
+| **`(b, s, o?)`** | Euclidean rhythm: `b` beats over `s` steps, optional rotation `o` (default `0`). | `s("bd(3,8)")`, `s("bd(3,8,3)")` |
+| **`b` / `s` / `#`** | Accidentals: `b` = -1 semitone (scales, notes, chords); `s` = +1 semitone (scales, notes, NOT chords); `#` = +1 semitone (scales, notes, chords). | `note("c#4 eb4")` |
+| **`$:`** / **`_$:`** | Line-start parallel stack label; `_` prefix mutes it (`hush()`). | `$: s("bd*4")` / `_$: s("- sd")` |
+
+### 3.2 JavaScript Coding Syntax & `register()`
+Source: https://strudel.cc/learn/code/
+
+- **Dot-Chaining**: Strudel chains transformations via `.` (`a("x").b("y").c("z")`).
+- **Structure Order**: Leftmost pattern determines rhythmic structure by default.
+- **Custom Chained Functions**: Register reusable chains with `register('name', (pat) => ...)`:
+
+```js
+const effectChain = register('effectChain', (pat) => pat
+  .s("sawtooth")
+  .cutoff(500)
+  .room(0.5)
+)
+note("a3 c#4 e4 a4").effectChain().rev()
+```
+
+- **Haps**: Individual scheduled pattern events with `begin`/`end` times and values.
+
+### 3.3 Cycles, Tempo Math & Time Signatures
+Source: https://strudel.cc/understand/cycles/
+
+- **CPS vs BPM**: Default tempo is `0.5` CPS (1 cycle = 2 seconds; 4 beats/cycle = 120 BPM).
+- **`setcps(x)`** / **`setcpm(x)`**: `setcpm(x)` equals `setcps(x / 60)`. Use `setcpm(bpm / bpc)` where `bpc` = beats per cycle (e.g., `setcpm(110/4)`).
+- **Odd Meters & Constant-Tempo Meter Changes**: Put `N` steps in a cycle (7/8: `s("bd ~ rim bd bd rim ~")`). Preserve pulse across meter changes using `@` weights (`setcpm(110*2); s("< [bd hh rim]@3 [bd hh rim sd]@4 >")`). Omitting `@` creates metric modulation.
+
+### 3.4 Pitch, Frequencies & MIDI
+Source: https://strudel.cc/understand/pitch/
+
+- **`freq(hz)`**: Raw frequency in Hz (~20–20,000 Hz). Doubling frequency raises pitch by 1 octave.
+- **12-TET & MIDI**: $f = f_0 \cdot 2^{n/12}$; A4 = 440 Hz = MIDI `69` (`0`–`127`). `note()` accepts both MIDI numbers (`note("69 73 76 81")`) and scientific pitch (`note("A4 C#5 E5 A5")`).
+
+### 3.5 Chords, Voicing Dictionaries & Controls
+Sources: https://strudel.cc/understand/voicings/ , https://strudel.cc/learn/tonal/
+
+- **Triad semitones**: major `0,4,7`, minor `0,3,7`, diminished `0,3,6`, augmented `0,4,8`.
+- **Automated Voice Leading**: `chord("<Am C D F>").voicing()` selects smooth inversions around an anchor.
+- **Custom Dictionaries**: `addVoicings(name, dictObj)` + `.dict(name)`:
+
+```js
+addVoicings('house', { '': ['7 12 16', '0 7 16', '4 7 12'], 'm': ['0 3 7'] })
+chord("<Am C D F Am E Am E>").dict('house').anchor(66).voicing()
+```
+
+- **Default Dictionary Symbols** (iReal Pro–inspired; synonyms `-`=`m`, `^`=`M`, `+`=`aug`): `2`, `5`, `6`, `7`, `9`, `11`, `13`, `69`, `add9`, `o`, `h`, `sus`, `^`, `-`, `^7`, `-7`, `7sus`, `h7`, `o7`, `^9`, `^13`, `^7#11`, `^9#11`, `^7#5`, `-6`, `-69`, `-^7`, `-^9`, `-9`, `-add9`, `-11`, `-7b5`, `h9`, `-b6`, `-#5`, `7b9`, `7#9`, `7#11`, `7b5`, `7#5`, `9#11`, `9b5`, `9#5`, `7b13`, `7#9#5`, `7#9b5`, `7#9#11`, `7b9#11`, `7b9b5`, `7b9#5`, `7b9#9`, `7b9b13`, `7alt`, `13#11`, `13b9`, `13#9`, `7b9sus`, `7susadd3`, `9sus`, `13sus`, `7b13sus`, `aug`, `M`, `m`, `M7`, `m7`, `M9`, `M13`, `M7#11`, `M9#11`, `M7#5`, `m6`, `m69`, `m^7`, `-M7`, `m^9`, `-M9`, `m9`, `madd9`, `m11`, `m7b5`, `mb6`, `m#5`, `mM7`, `mM9`.
+- **`voicing()` Parameters** (all optional except `chord`): `chord`, `dict` (e.g. `'ireal'`), `anchor` (default `c5`), `mode` (`below` default top `<= anchor`, `above` bottom `>= anchor`, `duck` top `< anchor`, `root` lowest root `>= anchor`, inline `"root:g2"`), `offset` (integer voicing shift), `n` (arpeggiate voicing degrees like a scale; wraps by octave).
+
+### 3.6 Pattern Alignment & Combination
+Source: https://strudel.cc/technical-manual/alignment/
+
+- **Fragmentation Rule**: Under default `in` alignment, partial overlaps split events into fragments that remember their original onset; a fragment missing its original start time does NOT trigger sound.
+- **Alignment Modes**:
+  - `.in` (default): Left structure, right values (`'0 1 2'.add.in('10 20')`).
+  - `.out`: Right structure, left values.
+  - `.mix`: Combines both structures into fresh non-fragment events at intersections.
+  - `.squeeze`: Squeezes full cycles of right pattern into each left event (`"0 1 2".add.squeeze("10 20")` = `"[10 20] [11 21] [12 22]"`).
+  - `.squeezeout`: Squeezes full cycles of left pattern into each right event.
+  - `.reset`: Truncates left cycles to fit each right event; right events reset left pattern.
+  - `.restart`: Like `reset`, but restarts from cycle `0`.
+- **Rhythmic Gating**: `.struct("x ~ x ~")` applies binary rhythm; `.mask("<0!24 1!40>")` silences where `0` while keeping original timing; `invert`/`inv` flips binary patterns.
+
+### 3.7 Xenharmonic & Microtonal Functions (Experimental)
+Source: https://strudel.cc/learn/xen/
+
+- **`xen(scaleNameOrRatios)`**: Maps numerical steps (`i(...)`) to frequencies (base 220 Hz, octave 2/1). Accepts EDO strings (`"31edo"`), `tunejs` scale names (`"hexany15"`), numeric ratio arrays, or mini-notation ratio arrays (`["1:1", "5:4", "[3:2 4:3]", "5:3"]`).
+- **`tune(scale)`**: Maps indices using `tunejs` scales (`hexany15`, `hexany1`, `iraq`, `gumbeng`, `gunkali`, `tranh3`, `sanza`) or custom frequency arrays; scale by root via `.mul(getFreq('c3')).freq()` or dynamic root `.mul("<c3 a3>".fmap(getFreq)).freq()`.
+
+### 3.8 Strudel vs TidalCycles
+Source: https://strudel.cc/learn/strudel-vs-tidal/
+
+- Tidal's `$` reverses into JS chaining (`foo x $ bar x` → `bar(x).foo(x)`). Tidal's `#` becomes chained controls (`note "c5" # s "gtr"` → `note("c5").s('gtr')`).
+- Operators: `|+` → `.add`/`.add.in`, `|-` → `.sub`, `|*` → `.mul`, `|/` → `.div`, `|%` → `.mod`, `|<` → `.set`, `+|` → `.add.out`, `|+|` → `.add.mix`, `||+` → `.add.squeeze`.
+- Use `$:` / `_$:` instead of Tidal block evaluation. Match Tidal's `0.5625` CPS default with `.fast(.5625)` if porting from 1 CPS.
+---
+
+## Part 4: Making Sound (Samples, Synths, Audio Effects, MIDI/OSC/MQTT)
+
+Complete technical documentation extracted from the four **Making Sound** pages of the official Strudel documentation:
+
+- [Samples](https://strudel.cc/learn/samples/)
+- [Synths](https://strudel.cc/learn/synths/)
+- [Audio Effects](https://strudel.cc/learn/effects/)
+- [MIDI, OSC & MQTT](https://strudel.cc/learn/input-output/)
+
+---
+
+### 4.1. Samples
+
+**Source:** [Strudel Docs — Samples](https://strudel.cc/learn/samples/)
+
+Strudel loads audio samples (`wav`, `mp3`, `ogg`) from any publicly available URL, local folder, or local server. Only sample maps (name-to-URL mappings) load initially; audio files are **lazy-loaded** on first trigger, which can occasionally cause a sound to be silent on its first trigger while loading.
+
+#### 1.1 Default Samples & Drum Machine Naming Convention
+
+Strudel includes a built-in sample map covering the `tidal-drum-machines` library and instrument samples from **VCSL**. Available sample names can be browsed in the REPL's **sounds** tab.
+
+##### Standard Drum Abbreviations (`tidal-drum-machines`)
+
+| Drum | Abbreviation |
+| :--- | :--- |
+| Bass drum, Kick drum | `bd` |
+| Snare drum | `sd` |
+| Rimshot | `rim` |
+| Clap | `cp` |
+| Closed hi-hat | `hh` |
+| Open hi-hat | `oh` |
+| Crash | `cr` |
+| Ride | `rd` |
+| High tom | `ht` |
+| Medium tom | `mt` |
+| Low tom | `lt` |
+
+##### Additional Percussive & Misc Abbreviations
+
+| Source | Abbreviation |
+| :--- | :--- |
+| Shakers (and maracas, cabasas, etc.) | `sh` |
+| Cowbell | `cb` |
+| Tambourine | `tb` |
+| Other percussions | `perc` |
+| Miscellaneous samples | `misc` |
+| Effects | `fx` |
+
+```js
+s("bd sd [~ bd] sd,hh*16, misc")
+```
+
+#### 1.2 Aliases, Sound Banks & Sample Index Selection
+
+| Function | Signature | Behavior & Notes |
+| :--- | :--- | :--- |
+| `soundAlias` | `soundAlias(existingSound, aliasName)` | Creates a custom alias for an existing sound name. |
+| `bank` | `.bank(name \| Pattern)` | Prepends `<bankName>_` to the sample name (e.g., `s("bd").bank("RolandTR808")` resolves to `RolandTR808_bd`). Patternable. Note: some banks do not contain all standard abbreviations. |
+| `n` | `.n(index \| Pattern)` | Selects a zero-based sample index within a sound bank/folder (default `0`). Indices exceeding the available count wrap around (modulo count). Also selectable inline in mini-notation via `:` (e.g., `hh:0`, `hh:3`). |
+
+```js
+// Custom alias
+soundAlias('RolandTR808_bd', 'kick')
+s("kick")
+
+// Direct prefixed name vs. bank()
+s("RolandTR808_bd RolandTR808_sd,RolandTR808_hh*16")
+s("bd sd,hh*16").bank("RolandTR808")
+
+// Patterned bank switching
+s("bd sd,hh*16").bank("<RolandTR808 RolandTR909>")
+
+// Sample index selection via .n() (wraps around if count is exceeded)
+s("hh*8").bank("RolandTR909").n("0 1 2 3 4 5 6 7")
+
+// Inline mini-notation index selection via ":"
+s("bd*4,hh:0 hh:1 hh:2 hh:3 hh:4 hh:5 hh:6 hh:7")
+  .bank("RolandTR909")
+```
+
+#### 1.3 Loading Custom Samples (`samples()`)
+
+Custom sample names appear in the REPL under `sounds -> user` and can override default sound names.
+
+##### 1.3.1 Inline Sample Map Object + Base URL
+
+`samples(mapObject, baseUrl?)` maps custom names to single relative file paths or arrays of relative file paths concatenated onto `baseUrl`.
+
+```js
+samples({
+  bassdrum: 'bd/BT0AADA.wav',
+  hihat: 'hh27/000_hh27closedhh.wav',
+  snaredrum: ['sd/rytm-01-classic.wav', 'sd/rytm-00-hard.wav'],
+}, 'https://raw.githubusercontent.com/tidalcycles/Dirt-Samples/master/');
+
+s("bassdrum snaredrum:0 bassdrum snaredrum:1, hihat*16")
+```
+
+##### 1.3.2 Remote `strudel.json` File
+
+`samples(jsonUrl)` loads a JSON sample map that may include a `"_base"` key for the base URL:
+
+```json
+{
+  "_base": "https://raw.githubusercontent.com/tidalcycles/Dirt-Samples/master/",
+  "bassdrum": "bd/BT0AADA.wav",
+  "snaredrum": "sd/rytm-01-classic.wav",
+  "hihat": "hh27/000_hh27closedhh.wav"
+}
+```
+
+```js
+samples('https://raw.githubusercontent.com/tidalcycles/Dirt-Samples/master/strudel.json')
+s("bd sd bd sd,hh*16")
+```
+
+**Cache-busting note:** Browsers often cache `strudel.json`. Force a reload by altering a URL character's capitalization or appending a query parameter (e.g., `?version=2`):
+
+```js
+samples('https://raw.githubusercontent.com/tidalcycles/Dirt-Samples/master/strudel.json?version=2');
+```
+
+##### 1.3.3 GitHub Shortcut
+
+Format: `samples('github:<user>/<repo>/<branch>')` (branch defaults to `main`). Resolves to `https://raw.githubusercontent.com/<user>/<repo>/<branch>/strudel.json`.
+
+```js
+samples('github:tidalcycles/dirt-samples')
+s("bd sd bd sd,hh*16")
+```
+
+##### 1.3.4 Local Disk via REPL "Import Sounds Folder"
+
+In the REPL: **sounds** tab -> **import-sounds** tab -> **import sounds folder**. Subfolders become sound names under the **user** tab, with contained audio files zero-indexed in alphabetical order (e.g., `samples/swoop/` with 3 files becomes `swoop(3)`, played via `s("swoop:0 swoop:1")`).
+
+##### 1.3.5 Local Disk & JSON Generation via `@strudel/sampler` (Requires Node.js)
+
+- **Generate `strudel.json` from current directory:**
+  ```bash
+  npx --yes @strudel/sampler --json > strudel.json
+  ```
+- **Serve a local folder with auto-generated `strudel.json` on port `5432`:**
+  ```bash
+  cd samples
+  npx @strudel/sampler
+  ```
+  ```js
+  samples('http://localhost:5432/');
+  n("<0 1 2>").s("swoop smash")
+  ```
+
+##### 1.3.6 Specifying Base Pitch & Multi-Sampled Instruments
+
+Map note names to audio files inside a sample object (also valid inside `strudel.json`). When played with `note()`, Strudel selects the closest matching sample for each note.
+
+```js
+// Single base pitch
+samples({
+  'gtr': 'gtr/0001_cleanC.wav',
+  'moog': { 'g3': 'moog/005_Mighty%20Moog%20G3.wav' },
+}, 'github:tidalcycles/dirt-samples');
+note("g3 [bb3 c4] <g4 f4 eb4 f3>@2").s("gtr,moog").clip(1).gain(.5)
+
+// Multi-zone pitched map
+setcpm(60)
+samples({
+  'moog': {
+    'g2': 'moog/004_Mighty%20Moog%20G2.wav',
+    'g3': 'moog/005_Mighty%20Moog%20G3.wav',
+    'g4': 'moog/006_Mighty%20Moog%20G4.wav',
+  }
+}, 'github:tidalcycles/dirt-samples')
+note("g2!2 <bb2 c3>!2, <c4@3 [<eb4 bb3> g4 f4]>").s('moog').clip(1).gain(.5)
+```
+
+##### 1.3.7 Shabda (Freesound & Speech Synthesis)
+
+- **Freesound queries:** `samples('shabda:<name>:<count>,...')`
+- **Artificial voice / TTS:** `samples('shabda/speech:<word1>,<word2>')` or `samples('shabda/speech/<lang>/<gender>:<word>')` (optional language and gender default to `en-GB` and `f`).
+
+```js
+samples('shabda:bass:4,hihat:4,rimshot:2')
+$: n("0 1 2 3 0 1 2 3").s('bass')
+$: n("0 1*2 2 3*2").s('hihat').clip(1)
+$: n("~ 0 ~ 1 ~ 0 0 1").s('rimshot')
+
+samples('shabda/speech:the_drum,forever')
+samples('shabda/speech/fr-FR/m:magnifique')
+$: s("the_drum*2").chop(16).speed(rand.range(0.85,1.1))
+$: s("forever magnifique").slow(4).late(0.125)
+```
+
+#### 1.4 Sampler Effects Reference
+
+| Function | Aliases | Signature / Parameters | Range / Behavior |
+| :--- | :--- | :--- | :--- |
+| `begin` | — | `.begin(amount)` (`number \| Pattern`) | `0` to `1` (`1` = full sample length). Skips the start of each sample. |
+| `end` | — | `.end(length)` (`number \| Pattern`) | `0` to `1` (`1` = whole sample, `0.5` = half). Cuts off the end of each sample. |
+| `loop` | — | `.loop(on)` (`number \| Pattern`) | `1` loops the sample (tempo is not synced to cycle tempo). Samples prefixed with `wt_` auto-loop. |
+| `loopBegin` | `loopb` | `.loopBegin(time)` (`number \| Pattern`) | `0` to `1`. Start of loop region; must lie between `begin` and `end` and before `loopEnd`. |
+| `loopEnd` | `loope` | `.loopEnd(time)` (`number \| Pattern`) | `0` to `1`. End of loop region; must lie between `begin` and `end` and after `loopBegin`. |
+| `cut` | — | `.cut(group)` (`number \| Pattern`) | Cut group number. Stops any currently playing sample in the same cut group when a new one triggers. |
+| `clip` | `legato` | `.clip(factor)` (`number \| Pattern`) | Multiplies event duration by `factor` (default `= 0` noted in doc signature) and cuts samples off if they exceed duration. |
+| `loopAt` | — | `.loopAt(factor)` (`factor: number`, `pat: Pattern`, `cps: number`) | Adjusts sample playback speed so it fits the given number of cycles. |
+| `fit` | — | `.fit()` | Adjusts sample playback speed to fit its event duration (useful for drum breaks). |
+| `chop` | — | `.chop(n)` | Cuts each sample into `n` parts (granular synthesis), turning a pattern of samples into a pattern of sample parts. |
+| `striate` | — | `.striate(n)` | Cuts each sample into `n` parts, triggering progressive portions of each sample on each loop. |
+| `slice` | — | `.slice(n \| pointsArray, indexPattern)` | Slices sample into `n` equal parts or at explicit `0..1` positions (e.g., `[0, .25, .5, .75]`), triggered by `indexPattern`. |
+| `splice` | — | `.splice(n, indexPattern)` | Same as `slice`, but changes playback speed of each slice to match its step duration. |
+| `scrub` | — | `.scrub(posPattern)` | Tape-loop style scrubbing by audio file position (`0..1`). Supports optional colon syntax `"pos:speed"` (e.g., `"0.8:1.5"`). |
+| `speed` | — | `.speed(rate)` (`number \| Pattern`) | `-inf` to `+inf`. Changes playback speed (and pitch); negative values play backwards. |
+
+```js
+// begin / end
+samples({ rave: 'rave/AREUREADY.wav' }, 'github:tidalcycles/dirt-samples')
+s("rave").begin("<0 .25 .5 .75>").fast(2)
+s("bd*2,oh*4").end("<.1 .2 .5 1>").fast(2)
+
+// loop / loopBegin / loopEnd
+s("space").loop(1).loopBegin("<0 .125 .25>")._scope()
+s("space").loop(1).loopEnd("<1 .75 .5 .25>")._scope()
+
+// cut / clip
+s("[oh hh]*4").cut(1)
+note("c a f e").s("piano").clip("<.5 1 2>")
+
+// loopAt / fit / chop / striate
+samples({ rhodes: 'https://cdn.freesound.org/previews/132/132051_316502-lq.mp3' })
+s("rhodes").loopAt(2)
+s("rhodes/2").fit()
+s("rhodes").chop(4).rev().loopAt(2)
+s("numbers:0 numbers:1 numbers:2").striate(6).slow(3)
+
+// slice / splice / scrub / speed
+samples('github:tidalcycles/dirt-samples')
+s("breaks165").slice(8, "0 1 <2 2*2> 3 [4 0] 5 6 7".every(3, rev)).slow(0.75)
+s("breaks125").fit().slice([0,.25,.5,.75], "0 1 1 <2 3>")
+s("breaks165").splice(8, "0 1 [2 3 0]@2 3 0@2 7")
+
+samples('github:switchangel/pad')
+s("swpad:0").scrub("{0.1!2 .25@3 0.7!2 <0.8:1.5>}%8")
+
+samples('github:yaxu/clean-breaks/main');
+s("amen/4").fit().scrub("{0@3 0@2 4@3}%8".div(16))
+
+s("bd*6").speed("1 2 4 1 -2 -4")
+speed("1 1.5*2 [2 1.1]").s("piano").clip(1)
+```
+
+---
+
+### 4.2. Synths
+
+**Source:** [Strudel Docs — Synths](https://strudel.cc/learn/synths/)
+
+*Note on GM Soundfonts:* General MIDI soundfonts are not documented on the `learn/synths/` page itself; a GM soundfont instrument (`gm_electric_guitar_jazz`) is referenced in an example on [Strudel Docs — Audio Effects](https://strudel.cc/learn/effects/).
+
+#### 2.1 Basic Waveforms & Noise Sources
+
+| Sound / Parameter | Values / Signature | Notes |
+| :--- | :--- | :--- |
+| Basic waveforms (`sound` / `s`) | `sine`, `sawtooth` (also `saw`), `square`, `triangle` (also `tri`) | Default waveform when `note()` is used without `sound()` is `triangle`. |
+| Noise waveforms (`sound` / `s`) | `white`, `pink`, `brown` | Ordered from hard (`white`) to soft (`brown`). |
+| `noise` | `.noise(amount)` | Adds pink noise to any oscillator (e.g., `0.1`, `0.25`, `0.5`). |
+| `crackle` + `density` | `s("crackle").density(amount)` | Subtle noise crackles; `density` controls crackle amount (e.g., `0.01` to `0.5`). |
+
+```js
+note("c2 <eb2 <g2 g1>>".fast(2)).sound("<sawtooth square triangle sine>")._scope()
+
+sound("<white pink brown>")._scope()
+sound("bd*2,<white pink brown>*8").decay(.04).sustain(0)._scope()
+note("c3").noise("<0.1 0.25 0.5>")._scope()
+s("crackle*4").density("<0.01 0.04 0.2 0.5>".slow(2))._scope()
+```
+
+#### 2.2 Additive Synthesis (`partials`, `phases`, `user`)
+
+| Function | Signature | Behavior |
+| :--- | :--- | :--- |
+| `partials` | `.partials(array \| listPattern)` | Sets relative magnitudes of harmonics starting at the **fundamental** (index `0` = fundamental; DC offset is fixed at `0`). On basic waveforms (`sawtooth`, `saw`, etc.), acts as a spectral filter. On `sound("user")`, builds custom waveforms. Accepts JS arrays, arrays of patterns, or list-producing pattern functions like `randL(n)` or `binaryL`. |
+| `phases` | `.phases(array \| listPattern)` | Sets the starting phase of each harmonic sine wave when building the waveform. Compatible with `randL(n)`. |
+
+```js
+// Spectral filtering a sawtooth
+note("c2 <eb2 <g2 g1>>".fast(2))
+  .sound("sawtooth")
+  .partials([1, 1, "<1 0>", "<1 0>", "<1 0>", "<1 0>", "<1 0>"])
+  ._scope()
+
+// Custom waveform with "user" source
+note("c2 <eb2 <g2 g1>>".fast(2))
+  .sound("user")
+  .partials([1, 0, 0.3, 0, 0.1, 0, 0, 0.3])
+  ._scope()
+
+// Algorithmic partials & pattern lists
+note("c2 <eb2 <g2 g1>>".fast(2))
+  .sound("user")
+  .partials(new Array(50).fill(0).map((_, idx) => ((-1) ** (idx + 1)) / (idx + 1)))
+  ._scope()
+
+note("c2 <eb2 <g2 g1>>".fast(4))
+  .sound("user")
+  .partials([1, 0, "0 1", "0 1 0.3", rand])
+  ._scope()
+
+// Partials + phases
+s("saw").seg(16).n(irand(12)).scale("F1:minor")
+  .penv(48).panchor(0).pdec(0.05)
+  .delay(0.25).room(0.25)
+  .compressor(-20).vib(0.3)
+  .partials(randL(200))
+  .phases(randL(200))
+```
+
+#### 2.3 Vibrato (`vib`, `vibmod`)
+
+| Function | Aliases | Parameter | Unit / Colon Syntax |
+| :--- | :--- | :--- | :--- |
+| `vib` | `vibrato`, `v` | `frequency` (`number \| Pattern`) | Vibrato rate in **Hz**. Optional `:` sets depth in semitones (e.g., `.vib("4:12")`). |
+| `vibmod` | `vmod` | `depth` (`number \| Pattern`) | Vibrato depth in **semitones**. Only active if `vib` / `vibrato` / `v` is also set. Optional `:` sets frequency in Hz (e.g., `.vibmod("2:8")`). |
+
+```js
+note("a e").vib("<.5 1 2 4 8 16>:12")._scope()
+note("a e").vib(4).vibmod("<.25 .5 1 2 12>")._scope()
+note("a e").vibmod("<.25 .5 1 2 12>:8")._scope()
+```
+
+#### 2.4 FM Synthesis (Up to 8 Operators + Matrix Routing)
+
+Works with any oscillator waveform (default `triangle`). All FM parameters accept an optional operator index `1`–`8` suffix (e.g., `fm2`, `fm3`, `fmh2`, `fmatt5`, `fmdec6`, `fmsus7`, `fmenv4`).
+
+**Matrix routing:** Append two digits to `fm` (e.g., `fm13`) to route operator 1 into operator 3.
+
+| Function | Aliases | Parameter | Behavior & Notes |
+| :--- | :--- | :--- | :--- |
+| `fm` | `fmi` | `brightness` (`number \| Pattern`) | Modulation index (timbral brightness). Supports `fm1`..`fm8` and matrix routing like `fm13`. |
+| `fmh` | — | `harmonicity` (`number \| Pattern`) | Harmonicity ratio. Whole numbers / simple ratios sound natural; decimals / complex ratios sound metallic. Supports `fmh1`..`fmh8`. |
+| `fmattack` | `fmatt` | `time` (`number \| Pattern`) | FM envelope attack time (seconds to reach max modulation). Supports `fmatt1`..`fmatt8`. |
+| `fmdecay` | `fmdec` | `time` (`number \| Pattern`) | FM envelope decay time (seconds after attack to reach sustain). Supports `fmdec1`..`fmdec8`. |
+| `fmsustain` | `fmsus` | `level` (`number \| Pattern`) | FM envelope sustain level after decay. Supports `fmsus1`..`fmsus8`. |
+| `fmenv` | `fme` | `type` (`number \| Pattern`) | Ramp type: `lin` or `exp` (docs note `exp` "might be a bit broken"). Supports `fmenv1`..`fmenv8`. |
+
+```js
+// Basic FM
+note("c e g b g e").fm("<0 1 2 8 32>")._scope()
+
+// Multi-operator FM
+s("sine").note("F1").seg(8)
+  .fm(4).fm2(rand.mul(4)).fm3(saw.mul(8).slow(8))
+  .fmh(1.06).fmh2(10).fmh3(0.1)
+
+// FM envelope
+note("c e g b g e").fm(4).fmattack("<0 .05 .1 .2>").fmdecay(.2).fmsustain(0).fmenv("<exp lin>")._scope()
+```
+
+#### 2.5 Wavetable Synthesis (`wt_`)
+
+Over 1,000 one-cycle waveforms from the **AKWF** set are accessible (e.g., via `samples('bubo:waveforms')`), or custom wavetables can be imported.
+
+- Any sample name starting with `wt_` is loaded as a wavetable with `loop` automatically set to `1`.
+- Scan across wavetable regions using `loopBegin` and `loopEnd`.
+
+```js
+samples('bubo:waveforms');
+note("<[g3,b3,e4]!2 [a3,c3,e4] [b3,d3,f#4]>")
+  .n("<1 2 3 4 5 6 7 8 9 10>/2").room(0.5).size(0.9)
+  .s('wt_flute').velocity(0.25).often(n => n.ply(2))
+  .release(0.125).decay("<0.1 0.25 0.3 0.4>").sustain(0)
+  .cutoff(2000).cutoff("<1000 2000 4000>").fast(4)
+  ._scope()
+```
+
+#### 2.6 ZZFX ("Zuper Zmall Zound Zynth")
+
+Integrated synth and FX engine by Frank Force with 20 parameters, combinable with all standard Strudel audio effects.
+
+- **Waveforms (`s`):** `z_sawtooth`, `z_tan`, `z_noise`, `z_sine`, `z_square`
+- **Pitch input:** `note(...)` or `freq(...)`
+- **Envelope:** `.attack()`, `.decay()`, `.sustain()`, `.release()`
+- **ZZFX-specific parameters:**
+  - `.zrand(0)` — randomization
+  - `.curve(1)` — waveshape (`1`–`3`)
+  - `.slide(0)` — `+/-` pitch slide
+  - `.deltaSlide(0)` — `+/-` delta pitch slide
+  - `.noise(0)` — noise / dirt amount
+  - `.zmod(0)` — FM speed
+  - `.zcrush(0)` — bit crush (`0`–`1`)
+  - `.zdelay(0)` — simple delay
+  - `.pitchJump(0)` — `+/-` pitch change after `pitchJumpTime`
+  - `.pitchJumpTime(0)` — `>0` time after which `pitchJump` is applied
+  - `.lfo(0)` — `>0` resets `slide` + `pitchJump` and sets tremolo speed
+  - `.tremolo(0.5)` — `0`–`1` LFO volume modulation amount
+  - Optional overrides: `.duration()`, `.gain()`
+
+```js
+note("c2 eb2 f2 g2")
+  .s("{z_sawtooth z_tan z_noise z_sine z_square}%4")
+  .zrand(0)
+  .attack(0.001).decay(0.1).sustain(.8).release(.1)
+  .curve(1).slide(0).deltaSlide(0).noise(0)
+  .zmod(0).zcrush(0).zdelay(0)
+  .pitchJump(0).pitchJumpTime(0).lfo(0).tremolo(0.5)
+  ._scope()
+```
+
+---
+
+### 4.3. Audio Effects
+
+**Source:** [Strudel Docs — Audio Effects](https://strudel.cc/learn/effects/)
+
+#### 3.1 Exact Signal Chain Order
+
+1. **Event Trigger:** Start time & duration set by note length and ADSR. Exceeding max polyphony kills oldest sounds. Muted sounds (`s` is `-`, `~`, or `_`) are skipped.
+2. **Sound Generation:** Sample or oscillator produced; detune-based effects (`detune`, `penv`, etc.) occur here.
+3. **Per-Event Local Effects Chain (exact fixed order, single-use — repeated calls override rather than stack):**
+   1. Phase vocoder (`stretch`)
+   2. Gain (`gain`) — main volume ADSR occurs here
+   3. Low-pass filter (`lpf`)
+   4. High-pass filter (`hpf`)
+   5. Band-pass filter (`bpf`)
+   6. Vowel filter (`vowel`)
+   7. Sample rate reduction (`coarse`)
+   8. Bit crushing (`crush`)
+   9. Waveshape distortion (`shape`)
+   10. Normal distortion (`distort`)
+   11. Tremolo (`tremolo`)
+   12. Compressor (`compressor`)
+   13. Panning (`pan`)
+   14. Phaser (`phaser`)
+   15. Postgain (`post` / `postgain`)
+4. **Split to Destinations:**
+   - **Dry output:** level controlled by `dry`
+   - **Analyzers:** `scope`, `spectrum` (internal)
+   - **Delay send:** level controlled by `delay`
+   - **Reverb send:** level controlled by `room`
+5. **Orbit Bus:** Dry output, delay, and reverb recombine into the pattern's **orbit**.
+6. **Orbit Ducking:** `duck` / `duckorbit` modulates the volume of all signals in the orbit.
+7. **Mixer Output:** Orbit is routed to the mixer.
+
+#### 3.2 Orbits & Multi-Channel Routing
+
+- Default orbit is `1`, set via `.orbit(n)` (alias: `o`).
+- Global effects (delay, reverb) exist **once per orbit**; two patterns sharing an orbit will overwrite each other's shared delay/reverb parameters (e.g., `roomsize`). Assign distinct orbits (`.orbit(1)`, `.orbit(2)`) to isolate them.
+- Sending a pattern to multiple orbits via mini-notation (e.g., `.orbit("2,3,4")`) creates multiple copies of the sound and multiplies volume if mixed down to stereo.
+- **Multi Channel Orbits** (under Settings): maps orbit `i` to stereo channel pair `2i` and `2i + 1` (for DAW routing via tools like Blackhole 16).
+
+#### 3.3 Continuous Parameter Changes
+
+Pattern parameters are normally sampled only when an event triggers (e.g., `s("supersaw").lpf(tri.range(100, 5000).slow(2))` only samples `tri` on note onset; use `.seg(16)` to re-trigger). Parameters that **do** produce continuous time-varying modulation within an event:
+
+- Amplitude ADSR (`attack`, `decay`, `sustain`, `release`)
+- Pitch envelope (`penv` and its ADSR)
+- FM envelope (`fmenv`)
+- Filter envelopes (`lpenv`, `hpenv`, `bpenv`)
+- Tremolo (`tremolo`)
+- Phaser (`phaser`)
+- Vibrato (`vib`)
+- Ducking (`duckorbit`)
+
+#### 3.4 Filters & Vowel Formant
+
+| Function | Aliases | Parameter & Range | Notes / Colon Syntax |
+| :--- | :--- | :--- | :--- |
+| `lpf` | `cutoff`, `ctf`, `lp` | `frequency` (`0`–`20000` Hz) | Low-pass cutoff. Optional `:lpq` (e.g., `.lpf("1000:20")`). |
+| `lpq` | `resonance` | `q` (`0`–`50`) | Low-pass resonance factor. |
+| `hpf` | `hp`, `hcutoff` | `frequency` (`0`–`20000` Hz) | High-pass cutoff. Optional `:hpq` (e.g., `.hpf("2000:25")`). |
+| `hpq` | `hresonance` | `q` (`0`–`50`) | High-pass resonance factor. |
+| `bpf` | `bandf`, `bp` | `frequency` (Hz) | Band-pass center frequency. Optional `:bpq`. |
+| `bpq` | `bandq` | `q` | Band-pass Q-factor (resonance). |
+| `ftype` | — | `type` (`0`/`12db`, `1`/`ladder`, `2`/`24db`) | Filter slope/model (`ladder` is more aggressive). |
+| `vowel` | — | `vowel` (`string \| Pattern`) | Formant filter: `a e i o u ae aa oe ue y uh un en an on` (IPA: `[a] [e] [i] [o] [u] [æ] [ɑ] [ø] [y] [ɯ] [ʌ] [œ̃] [ɛ̃] [ɑ̃] [ɔ̃]`). Aliases: `aa`=`å`=`ɑ`, `oe`=`ø`=`ö`, `y`=`ı`, `ae`=`æ`. |
+
+```js
+s("bd*16").lpf("1000:0 1000:10 1000:20 1000:30")
+note("c f g g a c d4").fast(2).sound('sawtooth').lpf(200).fanchor(0).lpenv(3).lpq(1).ftype("<ladder 12db 24db>")
+note("[c2 <eb2 <g2 g1>>]*2").s('sawtooth').vowel("<a e i <o u>>")
+```
+
+#### 3.5 Envelopes (Amplitude, Filter, Pitch)
+
+##### Amplitude Envelope (ADSR)
+
+| Function | Aliases | Parameter & Range | Notes |
+| :--- | :--- | :--- | :--- |
+| `attack` | `att` | `time` (seconds) | Time from onset to peak amplitude. |
+| `decay` | `dec` | `time` (seconds) | Time from peak to sustain level (audible only when `sustain < 1`). |
+| `sustain` | `sus` | `gain` (`0`–`1`) | Sustained amplitude level until note offset. |
+| `release` | `rel` | `time` (seconds) | Time after offset to fade from sustain level to `0`. |
+| `adsr` | — | `"attack:decay:sustain:release"` | Shorthand combining all four (e.g., `.adsr(".1:.1:.5:.2")`). |
+
+##### Filter Envelopes (`lp*`, `hp*`, `bp*`)
+
+Each filter type has its own envelope using prefix `lp`, `hp`, or `bp`:
+
+| Full Name | Alias | Parameter | Description |
+| :--- | :--- | :--- | :--- |
+| `lpattack` / `hpattack` / `bpattack` | `lpa` / `hpa` / `bpa` | `time` | Filter envelope attack duration. |
+| `lpdecay` / `hpdecay` / `bpdecay` | `lpd` / `hpd` / `bpd` | `time` | Filter envelope decay duration. |
+| `lpsustain` / `hpsustain` / `bpsustain` | `lps` / `hps` / `bps` | `level` | Filter envelope sustain amplitude. |
+| `lprelease` / `hprelease` / `bprelease` | `lpr` / `hpr` / `bpr` | `time` | Filter envelope release duration. |
+| `lpenv` / `hpenv` / `bpenv` | `lpe` / `hpe` / `bpe` | `modulation` (`0` to `n`; negative values also shown in example) | Filter envelope modulation depth. |
+
+##### Pitch Envelope
+
+| Function | Aliases | Parameter & Range | Notes |
+| :--- | :--- | :--- | :--- |
+| `pattack` | `patt` | `time` (seconds) | Pitch envelope attack time. Defaults to `0.2` if `penv` is used without other pitch envelope controls. |
+| `pdecay` | `pdec` | `time` (seconds) | Pitch envelope decay time. |
+| `prelease` | `prel` | `time` (seconds) | Pitch envelope release time (requires amplitude `release` to be audible). |
+| `penv` | — | `semitones` | Pitch envelope depth in semitones; negative values invert the envelope. |
+| `pcurve` | — | `0` (linear, default) \| `1` (exponential) | Exponential (`1`) is suited for kicks. |
+| `panchor` | — | `anchor` (`0`–`1`) | Range anchor: `0` = `[note, note + penv]`, `1` = `[note - penv, note]`. Defaults to `psustain` if unset. |
+
+```js
+note("g1*4").s("sine").pdec(.5).penv(32).pcurve("<0 1>")
+note("c c4").penv(12).panchor("<0 .5 1 .5>")
+```
+
+#### 3.6 Amplitude Modulation (Tremolo)
+
+| Function | Aliases | Parameter & Values |
+| :--- | :--- | :--- |
+| `tremolo` | `trem` | `speed` in **Hz** |
+| `tremolosync` | `tremsync` | `cycles` (modulation speed synced in cycles) |
+| `tremolodepth` | `tremdepth` | `depth` (amplitude modulation depth) |
+| `tremoloskew` | `tremskew` | `amount` (`0`–`1`, alters waveform skew/shape) |
+| `tremolophase` | `tremphase` | `offset` (phase offset in cycles) |
+| `tremoloshape` | `tremshape` | `tri` \| `square` \| `sine` \| `saw` \| `ramp` |
+
+```js
+note("{f g c d}%16").tremsync(4).tremoloshape("<sine tri square>").tremoloskew("<.5 0 1>").s("sawtooth")
+```
+
+#### 3.7 Dynamics, Panning & Waveshaping
+
+| Function | Aliases | Signature / Parameters | Range & Notes |
+| :--- | :--- | :--- | :--- |
+| `gain` | — | `.gain(amount)` | Exponential gain control. |
+| `velocity` | `vel` | `.velocity(v)` | `0`–`1`; multiplied with `gain`. |
+| `compressor` | — | `.compressor("threshold:ratio:knee:attack:release")` | Dynamics compressor (e.g., `"-20:20:10:.002:.02"`). |
+| `postgain` | `post` | `.postgain(amount)` | Gain applied after all local effects. |
+| `xfade` | — | `xfade(patA, pos, patB)` | Cross-fades `0` (full `a`) to `0.5` (equal) to `1` (full `b`). |
+| `jux` | — | `.jux(fn)` | Applies `fn` to the right channel only (stereo widening). |
+| `juxBy` | `juxby` | `.juxBy(width, fn)` | `jux` with adjustable stereo width (`0` = mono, `1` = full stereo). |
+| `pan` | — | `.pan(pos)` | `0` (left) to `1` (right) in stereo; `0`–`1` around circle in multichannel. |
+| `coarse` | — | `.coarse(factor)` | Fake sample-rate reduction (`1` = original, `2` = half, `3` = third, ...). Caution: Chromium-based browsers only. |
+| `crush` | — | `.crush(depth)` | Bit crusher (`1` = drastic reduction to `16` = almost none). |
+| `shape` | — | `.shape(...)` | Waveshape distortion (listed in signal chain immediately before `distort`). |
+| `distort` | `dist` | `.distort(amount)` or `"amount:postgain:type"` | Waveshaping distortion (most useful `0`–`10`, can go higher; gets loud). 2nd colon param = linear postgain; 3rd = type (e.g., `"3:0.5:diode"`). |
+
+```js
+s("bd sd [~ bd] sd,hh*8").compressor("-20:20:10:.002:.02").postgain(1.5)
+xfade(s("bd*2"), "<0 .25 .5 .75 1>", s("hh*8"))
+s("bd:4*4").bank("tr808").distort("3:0.5:diode")
+```
+
+#### 3.8 Phaser
+
+| Function | Aliases | Parameter & Default / Range |
+| :--- | :--- | :--- |
+| `phaser` | `ph` | `speed` (modulation speed) |
+| `phaserdepth` | `phd`, `phasdp` | `depth` (`0`–`1`, default `0.75`) |
+| `phasercenter` | `phc` | `centerfrequency` in Hz (default `1000`) |
+| `phasersweep` | `phs` | `phasersweep` LFO sweep range in Hz (default `2000`; most useful `0`–`4000`) |
+
+#### 3.9 Global Effects: Delay, Reverb, Dry & Ducking
+
+##### Delay (Per-Orbit)
+
+| Function | Aliases | Parameter & Range | Notes |
+| :--- | :--- | :--- | :--- |
+| `delay` | — | `level` (`0`–`1`) | Delay send level. Optional colon syntax: `"level:delaytime:delayfeedback"` (e.g., `"0.65:0.25:0.9"`). |
+| `delaytime` | `delayt`, `dt` | `delay` (seconds) | Delay time in seconds. |
+| `delayfeedback` | `delayfb`, `dfb` | `feedback` (`0`–`1`) | Feedback level. Caution: values `>= 1` cause runaway volume growth. |
+
+##### Reverb & Dry (Per-Orbit)
+
+Changing `roomsize`, `roomfade`, `roomlp`, or `roomdim` recalculates the reverb — change sparsely.
+
+| Function | Aliases | Parameter & Range | Notes |
+| :--- | :--- | :--- | :--- |
+| `room` | — | `level` | Reverb send level. Optional colon syntax: `"level:size"` (e.g., `"0.9:4"`). |
+| `roomsize` | `rsize`, `sz`, `size` | `size` (`0`–`10`) | Reverb room size. |
+| `roomfade` | `rfade` | `seconds` (`number`) | Reverb fade time in seconds. |
+| `roomlp` | `rlp` | `frequency` (`0`–`20000` Hz) | Reverb low-pass starting frequency. |
+| `roomdim` | `rdim` | `frequency` (`0`–`20000` Hz) | Reverb low-pass frequency at `-60dB`. |
+| `iresponse` | `ir` | `sample` (`string \| Pattern`) | Sample used as convolution impulse response (e.g., `.ir("<shaker_large:0 shaker_large:2>")`). |
+| `dry` | — | `amount` | Controls dry signal level in the orbit split (referenced in signal chain). |
+
+##### Ducking / Sidechain (Per-Orbit)
+
+| Function | Aliases | Parameter & Range | Multi-Orbit Colon Syntax |
+| :--- | :--- | :--- | :--- |
+| `duckorbit` | `duck` | `orbit` (`number \| Pattern`) | Target orbit(s) to duck; supports `:` for multiple orbits (e.g., `.duckorbit("2:3")`). |
+| `duckattack` | `duckatt`, `datt` | `time` (seconds) | Time for ducked signal(s) to return to normal volume. Supports per-orbit `:` values (e.g., `.duckattack("0.4:0.1")`) when `duckorbit` targets multiple orbits. |
+| `duckdepth` | — | `depth` (`0`–`1`) | Ducking depth. Supports per-orbit `:` values (e.g., `.duckdepth("1:0.5")`). |
+
+```js
+$: n(run(16)).scale("c:minor:pentatonic").s("sawtooth").delay(.7).orbit(2)
+$: s("hh*16").orbit(3)
+$: s("bd:4!4").beat("0,4,8,11,14",16).duckorbit("2:3").duckattack("0.4:0.1").duckdepth("1:0.5")
+```
+
+---
+
+### 4.4. MIDI, OSC & MQTT
+
+**Source:** [Strudel Docs — MIDI, OSC & MQTT](https://strudel.cc/learn/input-output/)
+
+By default, Strudel plays through its Web Audio synthesizer **SuperDough**, and also supports **MIDI** (via WebMIDI, no extra software), **OSC** (SuperDirt / StrudelDirt), and **MQTT** (outbound only).
+
+#### 4.1 MIDI Input (`midin`, `midikeys`)
+
+| Function | Signature | Returns & Behavior |
+| :--- | :--- | :--- |
+| `midin` | `await midin(inputName?)` (`string \| number`, default `0`) | Returns `(cc, channel?) => Pattern` yielding the most recent CC value normalized to `0`–`1`. |
+| `midikeys` | `await midikeys(inputName?)` (`string \| number`, default `0`) | Returns `(duration?) => Pattern` yielding the most recently played MIDI notes and velocities (fixed note length; `midichan` control value holds incoming channel for filtering). |
+
+```js
+// MIDI CC input (all channels or specific channel)
+const allCC = await midin('IAC Driver Bus 1')
+const cc = (ccNum) => allCC(ccNum, 2) // channel 2 only
+note("c a f e").lpf(cc(0).range(0, 1000)).lpq(cc(1).range(0, 10)).sound("sawtooth")
+
+// MIDI keyboard input with channel filtering
+const kb = await midikeys('Arturia KeyStep 32')
+kb("0.5 1").filterValues(v => v.midichan == 2).s("tri")
+```
+
+#### 4.2 MIDI Output (`midi`, `midiport`, `midichan`)
+
+- `midi(outputName?, options?)`: Sends pattern events to a named MIDI device (e.g., `'IAC Driver'` on Mac, `'Midi Through Port'` on Linux) or the first available output if omitted.
+
+##### `.midi()` Options Object
+
+| Option | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `isController` | `boolean` | `false` | When `true`, disables sending note messages (useful for MIDI controllers). |
+| `latencyMs` | `number` | `34` | Latency in milliseconds to align MIDI with the audio engine. |
+| `noteOffsetMs` | `number` | `10` | Offset in milliseconds for note-off messages to prevent glitching. |
+| `midichannel` | `number` | `1` | Default MIDI channel (`1`–`16`). |
+| `velocity` | `number` | `0.9` | Default note velocity (`0`–`1`). |
+| `gain` | `number` | `1` | Default gain multiplier for velocity (`0`–`1`). |
+| `midimap` | `string` | `'default'` | Name of MIDI mapping to use for control changes. |
+| `midiport` | `string \| number` | — | MIDI device name or index. |
+
+- `midiport(outputName | index | Pattern)`: Selects or patterns the MIDI output device (e.g., `.midiport("<0 1 2 3>").midi()`).
+- `midichan(number)`: Selects MIDI channel (`1` by default).
+
+#### 4.3 MIDI Transport, CC, Mappings, Program Change, SysEx, Bend & Aftertouch
+
+| Function | Signature / Parameters | Behavior & Values |
+| :--- | :--- | :--- |
+| `midicmd` | `midicmd(command)` | Sends MIDI system real-time messages: `clock` / `midiClock`, `start`, `stop`, `continue`. |
+| `control` | `.control([ccn, ccv])` | Sends MIDI Control Change (`ccn` = CC number, `ccv` = `0`–`1`). |
+| `ccn`, `ccv` | `.ccn(num).ccv(val)` | Separate CC number and normalized value (`0`–`1`). Can be patterned independently from notes. |
+| `midimaps` | `midimaps({ mapName: { param: ccn \| { ccn, min, max, exp } } })` | Registers named control-to-CC mappings, activated via `.midimap('mapName')`. |
+| `defaultmidimap` | `defaultmidimap({ param: ccn, ... })` | Configures the default MIDI map used when no `.midimap()` is specified. |
+| `progNum` | `.progNum(num)` (`0`–`127`) | Sends MIDI Program Change messages to switch presets/patches. |
+| `sysex`, `sysexid`, `sysexdata` | `.sysex(id, data)` or `.sysexid(id).sysexdata(data)` | Sends MIDI System Exclusive messages. Values are byte arrays (`0`–`255`) or colon-separated hex strings (e.g., `"0x00:0x20:0x32"`). |
+| `midibend` | `.midibend(val)` (`-1` to `1`) | Sends MIDI pitch bend. |
+| `miditouch` | `.miditouch(val)` (`0` to `1`) | Sends MIDI key aftertouch. |
+
+```js
+// Clock & transport
+$: stack(midicmd("clock*48,<start stop>/2").midi('IAC Driver'))
+
+// CC & custom midimap
+$: note("c a f e").control([74, sine.slow(4)]).midi()
+$: ccv(sine.segment(16).slow(4)).ccn(74).midi()
+
+midimaps({ mymap: { lpf: { ccn: 74, min: 0, max: 20000, exp: 0.5 } } })
+$: note("c a f e").lpf(sine.slow(2).range(400, 2000)).midimap('mymap').midi()
+
+defaultmidimap({ lpf: 74 })
+$: lpf(sine.slow(4).segment(16)).midi()
+
+// Program change, SysEx, pitch bend, aftertouch
+note("c3 e3 g3").progNum("<0 1 2>").midi()
+
+let id = 0x43; // Yamaha (or e.g. "0x00:0x20:0x32" for Behringer)
+let data = "0x79:0x09:0x11:0x0A:0x00:0x00";
+$: note("c a f e").sysex(id, data).midi();
+$: note("c a f e").sysexid(id).sysexdata(data).midi();
+
+note("c a f e").midibend(sine.slow(4).range(-0.4, 0.4)).midi()
+note("c a f e").miditouch(sine.slow(4).range(0, 1)).midi()
+```
+
+#### 4.4 OSC / SuperDirt / StrudelDirt
+
+Strudel can send each hap as an OSC message to **SuperDirt** (or the Strudel-optimized fork **StrudelDirt**) running inside SuperCollider, or any other OSC-enabled software.
+
+##### Setup Prerequisites
+
+1. Install **SuperCollider** + **sc3 plugins**.
+2. Install **SuperDirt** or **StrudelDirt**.
+3. Install **Node.js**.
+4. Download / `git clone` the Strudel repository.
+5. Run `pnpm i` in the Strudel directory.
+6. Run `pnpm run osc` to start the OSC forwarding server (REPL -> SuperCollider).
+
+##### Usage
+
+Start SuperCollider (`SuperCollider IDE` or `sclang`), then append `.osc()` to patterns (not needed if **Audio Engine Target** in REPL settings is set to `OSC`):
+
+```js
+s("bd sd").osc()
+```
+
+`Pattern.osc()` returns `Pattern`.
+
+#### 4.5 MQTT
+
+Strudel supports **sending** patterns to an MQTT broker over secure WebSockets (`wss://`); receiving over MQTT is not yet supported. Control patterns are serialized as JSON (e.g., `{"s":"sax","speed":2}`).
+
+##### Signature
+
+```js
+pattern.mqtt(
+  username,  // string | undefined (undefined for open/public brokers)
+  password,  // string | undefined
+  topic,     // string, e.g. '/strudel-pattern'
+  brokerUrl, // string, e.g. 'wss://mqtt.eclipseprojects.io:443/mqtt'
+  clientId,  // string (randomly generated if omitted)
+  latency    // number, delay before sending (0 = no delay)
+)
+```
+
+##### Example
+
+```js
+sound("sax(3,8)").speed("2 3")
+  .mqtt(
+    undefined,
+    undefined,
+    '/strudel-pattern',
+    'wss://mqtt.eclipseprojects.io:443/mqtt',
+    'mystrudel',
+    0
+  )
+```
+
+Receiving via `mosquitto_sub`:
+
+```bash
+mosquitto_sub -h mqtt.eclipseprojects.io -p 1883 -t "/strudel-pattern"
+```
+---
+
+## Part 5: Pattern Functions (All 11 Categories)
+
+LLM-ready technical documentation extracted from all 11 pages of the **Pattern Functions** section on [strudel.cc](https://strudel.cc/functions/intro/). Every section is grounded to its canonical `https://strudel.cc/...` documentation page and preserves exact function names, aliases/synonyms, parameter signatures, behaviors, mini-notation equivalents, and working Strudel examples.
+
+---
+
+### 5.1. Introduction (JavaScript API & Pattern Composition)
+
+**Source:** [https://strudel.cc/functions/intro/](https://strudel.cc/functions/intro/)
+
+- **Core model:** Everything in Strudel is built from functions that create and transform patterns. Every construct in Mini-Notation has an equivalent JavaScript function.
+  - Mini-Notation: `note("c3 eb3 g3")`
+  - Equivalent JS function: `note(seq("c3", "eb3", "g3"))`
+- **When to use JS functions vs. Mini-Notation:** Use Mini-Notation for concise individual rhythms and small modifiers (`*`, `/`, `!`, `@`); use JS functions for larger structural composition, mixing heterogeneous sound types, and applying the full set of pattern modifiers.
+- **Limits of Mini-Notation:** Mini-Notation `,` (stack) cannot combine patterns with different control/sound chains. Use `stack(...)` instead:
+
+```js
+stack(
+  note("c2 eb2(3,8)").s('sawtooth').cutoff(800),
+  s("bd(5,8), hh*8")
+)
+```
+
+- **Combining JS patterns, Mini-Notation, and plain values:** All three forms can be freely mixed. The following three expressions are equivalent:
+
+```js
+// Pure JS pattern functions
+cat(
+  stack("g3","b3","e4"),
+  stack("a3","c3","e4"),
+  stack("b3","d3","fs4"),
+  stack("b3","e4","g4")
+).note()
+
+// Mixed JS cat + Mini-Notation chords
+cat(
+  "g3,b3,e4",
+  "a3,c3,e4",
+  "b3,d3,f#4",
+  "b3,e4,g4"
+).note()
+
+// Pure Mini-Notation
+note("<[g3,b3,e4] [a3,c3,e4] [b3,d3,f#4] [b3,e4,g4]>")
+```
+
+---
+
+### 5.2. Creating Patterns (Pattern Factories)
+
+**Source:** [https://strudel.cc/learn/factories/](https://strudel.cc/learn/factories/)
+
+#### Mini-Notation Equivalents
+
+| Function | Mini-Notation Equivalent |
+| :--- | :--- |
+| `cat(x, y)` | `"<x y>"` |
+| `seq(x, y)` | `"x y"` |
+| `stack(x, y)` | `"x,y"` |
+| `stepcat([3, x], [2, y])` | `"x@3 y@2"` |
+| `polymeter([a, b, c], [x, y])` | `"{a b c, x y}"` |
+| `silence` | `"~"` |
+
+#### Functions
+
+##### `cat(...pats)`
+- **Aliases / Synonyms:** `slowcat`
+- **Parameters:** `pats` (`any`) — items/patterns to concatenate.
+- **Mini-Notation:** `"<x y>"`
+- **Behavior:** Concatenates the given items so each item takes one full cycle. Can also be called as a chained method.
+- **Example:**
+```js
+cat("e5", "b4", ["d5", "c5"]).note() // "<e5 b4 [d5 c5]>".note()
+s("hh*4").cat(note("c4(5,8)"))
+```
+
+##### `seq(...pats)`
+- **Aliases / Synonyms:** `fastcat`, `sequence`
+- **Parameters:** `pats` (`any`) — items/patterns to concatenate.
+- **Mini-Notation:** `"x y"`
+- **Behavior:** Like `cat`, but all items are crammed into a single cycle. Can also be called as a chained method.
+- **Example:**
+```js
+seq("e5", "b4", ["d5", "c5"]).note() // "e5 b4 [d5 c5]".note()
+s("hh*4").seq(note("c4(5,8)"))
+```
+
+##### `stack(...pats)`
+- **Aliases / Synonyms:** `polyrhythm`, `pr`
+- **Parameters:** `pats` (`any`) — items/patterns to layer.
+- **Mini-Notation:** `"x,y"`
+- **Behavior:** Plays all given items simultaneously at the same length. Can also be called as a chained method.
+- **Example:**
+```js
+stack("g3", "b3", ["e4", "d4"]).note() // "g3,b3,[e4 d4]".note()
+s("hh*4").stack(note("c4(5,8)"))
+```
+
+##### `stepcat(...timepats)`
+- **Aliases / Synonyms:** `timeCat`, `timecat`
+- **Parameters:** `timepats` (`any`) — patterns or `[length, pattern]` pairs.
+- **Mini-Notation:** `"x@3 y@2"` (when given `[length, pattern]` pairs)
+- **Behavior:** Concatenates patterns like `fastcat`, but proportional to each pattern's step count per cycle. Step lengths are either inferred from the pattern or given explicitly as `[length, pattern]`.
+- **Example:**
+```js
+stepcat([3, "e3"], [1, "g3"]).note() // "e3@3 g3".note()
+stepcat("bd sd cp", "hh hh").sound() // "bd sd cp hh hh".sound()
+```
+
+##### `arrange(...sections)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `sections` (`any`) — variable number of `[cycles, pattern]` two-element arrays specifying cycle duration and pattern.
+- **Mini-Notation:** None
+- **Behavior:** Arranges multiple patterns sequentially over multiple cycles.
+- **Example:**
+```js
+arrange(
+  [4, "<c a f e>(3,8)"],
+  [2, "<g a>(5,8)"]
+).note()
+```
+
+##### `polymeter(...args)` *(Experimental)*
+- **Aliases / Synonyms:** `pm`
+- **Parameters:** `args` (`any`) — patterns to align stepwise.
+- **Mini-Notation:** `"{a b c, x y}"` (or `"{c eb g, c2 g2}%6"`)
+- **Behavior:** Aligns the steps of the patterns to create polymeters, repeating patterns until they fit the cycle (lowest common multiple of steps).
+- **Example:**
+```js
+polymeter("c eb g", "c2 g2").note() // note("{c eb g, c2 g2}%6")
+```
+
+##### `silence`
+- **Aliases / Synonyms:** None
+- **Parameters:** None (constant pattern)
+- **Mini-Notation:** `"~"`
+- **Behavior:** Produces no events (does nothing).
+- **Example:**
+```js
+silence // "~"
+```
+
+##### `run(n)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `n` (`number`) — count of numbers.
+- **Mini-Notation:** `"0 1 ... (n-1)"`
+- **Behavior:** Returns a discrete pattern of integers from `0` to `n - 1`.
+- **Example:**
+```js
+n(run(4)).scale("C4:pentatonic") // n("0 1 2 3").scale("C4:pentatonic")
+```
+
+##### `binary(n)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `n` (`number`) — input number to convert to binary.
+- **Mini-Notation:** Binary string equivalent (e.g., `binary(5)` → `"1 0 1"`)
+- **Behavior:** Creates a binary (`1`/`0`) pattern from an integer.
+- **Example:**
+```js
+"hh".s().struct(binary(5)) // "hh".s().struct("1 0 1")
+```
+
+##### `binaryN(n, nBits = 16)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `n` (`number`) — input number to convert to binary; `nBits` (`number`, default `16`) — padded bit length of pattern.
+- **Mini-Notation:** Zero-padded binary string of length `nBits`
+- **Behavior:** Creates a binary pattern from a number, padded to `nBits` bits long.
+- **Example:**
+```js
+"hh".s().struct(binaryN(55532, 16))
+// "hh".s().struct("1 1 0 1 1 0 0 0 1 1 1 0 1 1 0 0")
+```
+
+---
+
+### 5.3. Time Modifiers
+
+**Source:** [https://strudel.cc/learn/time-modifiers/](https://strudel.cc/learn/time-modifiers/)
+
+#### Mini-Notation Equivalents
+
+| Function | Mini-Notation Equivalent |
+| :--- | :--- |
+| `"x".slow(2)` | `"x/2"` |
+| `"x".fast(2)` | `"x*2"` |
+| `"x".euclid(3, 8)` | `"x(3,8)"` |
+| `"x".euclidRot(3, 8, 1)` | `"x(3,8,1)"` |
+
+#### Functions
+
+##### `slow(factor)`
+- **Aliases / Synonyms:** `sparsity`
+- **Parameters:** `factor` (`number | Pattern`) — slow-down factor.
+- **Mini-Notation:** `"/"` (e.g., `"[bd hh sd hh]/2"`)
+- **Behavior:** Slows down a pattern over the given number of cycles.
+- **Example:**
+```js
+s("bd hh sd hh").slow(2) // s("[bd hh sd hh]/2")
+```
+
+##### `fast(factor)`
+- **Aliases / Synonyms:** `density`
+- **Parameters:** `factor` (`number | Pattern`) — speed-up factor.
+- **Mini-Notation:** `"*"` (e.g., `"[bd hh sd hh]*2"`)
+- **Behavior:** Speeds up a pattern by the given factor.
+- **Example:**
+```js
+s("bd hh sd hh").fast(2) // s("[bd hh sd hh]*2")
+```
+
+##### `early(cycles)`
+- **Aliases / Synonyms:** None (TidalCycles equivalent: `<~`)
+- **Parameters:** `cycles` (`number | Pattern`) — number of cycles to nudge left (earlier).
+- **Mini-Notation:** None
+- **Behavior:** Nudges a pattern to start earlier in time.
+- **Example:**
+```js
+"bd ~".stack("hh ~".early(.1)).s()
+```
+
+##### `late(cycles)`
+- **Aliases / Synonyms:** None (TidalCycles equivalent: `~>`)
+- **Parameters:** `cycles` (`number | Pattern`) — number of cycles to nudge right (later).
+- **Mini-Notation:** None
+- **Behavior:** Nudges a pattern to start later in time.
+- **Example:**
+```js
+"bd ~".stack("hh ~".late(.1)).s()
+```
+
+##### `clip(factor)`
+- **Aliases / Synonyms:** `legato`
+- **Parameters:** `factor` (`number | Pattern`, default `0`) — duration multiplier.
+- **Mini-Notation:** None
+- **Behavior:** Multiplies event duration by `factor` and cuts samples off at the end if they exceed the duration.
+- **Example:**
+```js
+note("c a f e").s("piano").clip("<.5 1 2>")
+```
+
+##### `euclid(pulses, steps)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `pulses` (`number`) — number of onsets/beats; `steps` (`number`) — total steps to fill.
+- **Mini-Notation:** `"x(pulses,steps)"` (e.g., `"x(3,8)"`)
+- **Behavior:** Restructures the pattern into a Euclidean rhythm (Toussaint, 2004). A negative `pulses` value inverts the pattern (pulses occur in the gaps). A negative `steps` value switches behavior to `euclidLegato`.
+- **Example:**
+```js
+// Cuban tresillo
+note("c3").euclid(3, 8)
+```
+
+##### `euclidRot(pulses, steps, rotation)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `pulses` (`number`) — onsets/beats; `steps` (`number`) — steps to fill; `rotation` (`number`) — offset in steps.
+- **Mini-Notation:** `"x(pulses,steps,rotation)"` (e.g., `"x(3,8,1)"`)
+- **Behavior:** Like `euclid`, with an additional step rotation offset.
+- **Example:**
+```js
+// Brazilian Samba rhythm necklace
+note("c3").euclidRot(3, 16, 14)
+```
+
+##### `euclidLegato(pulses, steps, rotation?, pat?)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `pulses` (`number`) — onsets/beats; `steps` (`number`) — steps to fill; `rotation` — offset in steps; `pat` — pattern.
+- **Mini-Notation:** None (or negative `steps` in `euclid`)
+- **Behavior:** Like `euclid`, but each pulse is held until the next pulse with no gaps. A negative `steps` value switches behavior back to `euclid`.
+- **Example:**
+```js
+note("c3").euclidLegato(3, 8)
+```
+
+##### `rev()`
+- **Aliases / Synonyms:** None (see also `revv` for reversing a whole pattern)
+- **Parameters:** None
+- **Mini-Notation:** None
+- **Behavior:** Reverses all cycles in a pattern.
+- **Example:**
+```js
+note("c d e g").rev()
+```
+
+##### `palindrome()`
+- **Aliases / Synonyms:** None
+- **Parameters:** None
+- **Mini-Notation:** None
+- **Behavior:** Applies `rev` every other cycle so the pattern alternates forwards and backwards.
+- **Example:**
+```js
+note("c d e g").palindrome()
+```
+
+##### `iter(n)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `n` (`number`) — number of subdivisions.
+- **Mini-Notation:** None
+- **Behavior:** Divides a pattern into `n` subdivisions, plays them in order, and increments the starting subdivision each cycle (wrapping around after the last).
+- **Example:**
+```js
+note("0 1 2 3".scale('A minor')).iter(4)
+```
+
+##### `iterBack(n)`
+- **Aliases / Synonyms:** `iterback` (TidalCycles equivalent: `iter'`)
+- **Parameters:** `n` (`number`) — number of subdivisions.
+- **Mini-Notation:** None
+- **Behavior:** Like `iter`, but steps through subdivisions in reverse order.
+- **Example:**
+```js
+note("0 1 2 3".scale('A minor')).iterBack(4)
+```
+
+##### `ply(n)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `n` (`number | Pattern`) — repeat count per event.
+- **Mini-Notation:** None
+- **Behavior:** Repeats each event `n` times within its original duration.
+- **Example:**
+```js
+s("bd ~ sd cp").ply("<1 2 3>")
+```
+
+##### `segment(segments)`
+- **Aliases / Synonyms:** `seg`
+- **Parameters:** `segments` (`number`) — number of segments (events) per cycle.
+- **Mini-Notation:** None
+- **Behavior:** Samples a pattern at `segments` events per cycle. Primarily used to convert continuous signals into discrete patterns.
+- **Example:**
+```js
+note(saw.range(40, 52).segment(24))
+```
+
+##### `compress(begin, end)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `begin` (`number`), `end` (`number`) — cycle timespan bounds (`0..1`).
+- **Mini-Notation:** None
+- **Behavior:** Compresses each cycle into `[begin, end]`, leaving silence outside that timespan.
+- **Example:**
+```js
+cat(
+  s("bd sd").compress(.25, .75),
+  s("~ bd sd ~")
+)
+```
+
+##### `zoom(begin, end)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `begin` (`number`), `end` (`number`) — start and end of timespan (`0..1`).
+- **Mini-Notation:** None
+- **Behavior:** Extracts the portion of a pattern in `[begin, end]` and stretches it to play across the full cycle.
+- **Example:**
+```js
+s("bd*2 hh*3 [sd bd]*2 perc").zoom(0.25, 0.75)
+// equivalent to s("hh*3 [sd bd]*2")
+```
+
+##### `linger(fraction)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `fraction` (`number | Pattern`) — fraction of the cycle to select.
+- **Mini-Notation:** None
+- **Behavior:** Selects the initial `fraction` of the pattern and repeats it to fill the remainder of the cycle.
+- **Example:**
+```js
+s("lt ht mt cp, [hh oh]*2").linger("<1 .5 .25 .125>")
+```
+
+##### `fastGap(factor)`
+- **Aliases / Synonyms:** `fastgap`
+- **Parameters:** `factor` (`number`) — speed-up factor.
+- **Mini-Notation:** None
+- **Behavior:** Speeds up a pattern like `fast`, but plays it only once and leaves a silent gap for the remainder of the cycle.
+- **Example:**
+```js
+s("bd sd").fastGap(2)
+```
+
+##### `inside(factor, func)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `factor` (`number`), `func` (`function`) — transformation to apply inside the cycle.
+- **Mini-Notation:** None
+- **Behavior:** Applies `func` "inside" a cycle: equivalent to `.slow(factor).<func>().fast(factor)`.
+- **Example:**
+```js
+"0 1 2 3 4 3 2 1".inside(4, rev).scale('C major').note()
+// "0 1 2 3 4 3 2 1".slow(4).rev().fast(4).scale('C major').note()
+```
+
+##### `outside(factor, func)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `factor` (`number`), `func` (`function`) — transformation to apply outside the cycle.
+- **Mini-Notation:** None
+- **Behavior:** Applies `func` "outside" a cycle: equivalent to `.fast(factor).<func>().slow(factor)`.
+- **Example:**
+```js
+"<[0 1] 2 [3 4] 5>".outside(4, rev).scale('C major').note()
+// "<[0 1] 2 [3 4] 5>".fast(4).rev().slow(4).scale('C major').note()
+```
+
+##### `cpm(cyclesPerMinute)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `cyclesPerMinute` (`number`) — tempo in cycles per minute.
+- **Mini-Notation:** None
+- **Behavior:** Plays the pattern at the specified cycles per minute.
+- **Example:**
+```js
+s("<bd sd>,hh*2").cpm(90) // = 90 bpm
+```
+
+##### `ribbon(offset, cycles)`
+- **Aliases / Synonyms:** `rib`
+- **Parameters:** `offset` (`number`) — loop start point in cycles; `cycles` (`number`) — loop length in cycles.
+- **Mini-Notation:** None
+- **Behavior:** Cuts a slice of length `cycles` starting at cycle `offset` and loops it indefinitely. Useful for freezing/looping a slice of random patterns.
+- **Example:**
+```js
+note("<c d e f>").ribbon(1, 2)
+n(irand(8).segment(4)).scale("c:pentatonic").ribbon(1337, 2)
+s("bd!16?").ribbon(29, .5)
+```
+
+##### `swingBy(offset, subdivision)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `offset` (`number`, docs also list `subdivision`/`offset` — first arg `x` is delay amount `0..1`, second arg `n` is slice count per cycle).
+- **Mini-Notation:** None
+- **Behavior:** Splits each cycle into `n` slices and delays events in the second half of each slice by `x` relative to the half-slice (`0` = no swing, `0.5` = half note duration delay, `1` = wraps to no swing).
+- **Example:**
+```js
+s("hh*8").swingBy(1/3, 4)
+```
+
+##### `swing(subdivision)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `subdivision` (`number`) — number of slices per cycle.
+- **Mini-Notation:** None
+- **Behavior:** Shorthand for `swingBy(1/3, subdivision)`.
+- **Example:**
+```js
+s("hh*8").swing(4) // s("hh*8").swingBy(1/3, 4)
+```
+
+---
+
+### 5.4. Control Parameters & Value Modifiers
+
+**Source:** [https://strudel.cc/functions/value-modifiers/](https://strudel.cc/functions/value-modifiers/)
+
+#### Core Concepts
+- **Independent parameter control:** Each parameter (`note`, `cutoff`, `gain`, `s`, etc.) can be controlled independently by a pattern or plain value. Use `.log()` to inspect each event's (`hap`) time and parameter object.
+- **Plain vs. parameterized values:** Unwrapped patterns like `"<c e g>"` hold unlabeled plain values and produce no sound until wrapped in a parameter function (`note("<c e g>")`, equivalent to `cat({note:'c'}, {note:'e'}, {note:'g'})`).
+- **Wrapping parameter functions:** Any parameter function (`n`, `s`, `note`, `freq`, etc.) can be chained with empty parentheses at the end: `cat('c', 'e', 'g').note()`.
+- **Modifying parameter values (left-to-right execution):** Three equivalent styles:
+  1. Modify plain values inside the param call: `note("50 60 70".add("<0 1 2>")).room(.1)`
+  2. Modify plain values, then wrap: `"50 60 70".add("<0 1 2>").note().room(.1)`
+  3. Specify the target param inside the operator: `note("50 60 70").room(.1).add(note("<0 1 2>"))`
+
+#### Operators
+
+##### `add(value)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `value` (`number | Pattern`) — number or pattern to add.
+- **Behavior:** Adds `value` to each numeric item in the pattern. Also works on note names (internally converted to MIDI numbers).
+- **Example:**
+```js
+n("0 2 4".add("<0 3 4 0>")).scale("C:major")
+note("c3 e3 g3".add("<0 5 7 0>"))
+```
+
+##### `sub(value)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `value` (`number | Pattern`) — number or pattern to subtract.
+- **Behavior:** Subtracts `value` from each item in the pattern.
+- **Example:**
+```js
+n("0 2 4".sub("<0 1 2 3>")).scale("C4:minor")
+```
+
+##### `mul(factor)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `factor` (`number | Pattern`) — multiplier.
+- **Behavior:** Multiplies each numeric value by `factor`.
+- **Example:**
+```js
+"<1 1.5 [1.66, <2 2.33>]>*4".mul(150).freq()
+```
+
+##### `div(factor)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `factor` (`number | Pattern`) — divisor.
+- **Behavior:** Divides each numeric value by `factor`.
+
+##### `round()`
+- **Aliases / Synonyms:** None
+- **Parameters:** None
+- **Behavior:** Rounds every value in a numerical pattern to the nearest integer.
+- **Example:**
+```js
+n("0.5 1.5 2.5".round()).scale("C:major")
+```
+
+##### `floor()`
+- **Aliases / Synonyms:** None
+- **Parameters:** None
+- **Behavior:** Replaces each value with its mathematical floor (e.g., `3.7` → `3`, `-4.2` → `-5`).
+- **Example:**
+```js
+note("42 42.1 42.5 43".floor())
+```
+
+##### `ceil()`
+- **Aliases / Synonyms:** None
+- **Parameters:** None
+- **Behavior:** Replaces each value with its mathematical ceiling (e.g., `3.2` → `4`, `-4.2` → `-4`).
+- **Example:**
+```js
+note("42 42.1 42.5 43".ceil())
+```
+
+##### `range(min, max)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `min` (`number | Pattern`), `max` (`number | Pattern`).
+- **Behavior:** Linearly scales a unipolar (`0..1`) numerical pattern to `[min, max]`. Most useful with continuous signals.
+- **Example:**
+```js
+s("[bd sd]*2,hh*8").cutoff(sine.range(500, 4000))
+```
+
+##### `rangex(min, max)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `min` (`number | Pattern`), `max` (`number | Pattern`).
+- **Behavior:** Exponentially scales a unipolar (`0..1`) numerical pattern to `[min, max]`.
+- **Example:**
+```js
+s("[bd sd]*2,hh*8").cutoff(sine.rangex(500, 4000))
+```
+
+##### `range2(min, max)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `min` (`number | Pattern`), `max` (`number | Pattern`).
+- **Behavior:** Linearly scales a bipolar (`-1..1`) numerical pattern (such as `sine2`) to `[min, max]`.
+- **Example:**
+```js
+s("[bd sd]*2,hh*8").cutoff(sine2.range2(500, 4000))
+```
+
+##### `ratio(pat)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `pat` (`string | Pattern`) — list notation using `:` for division.
+- **Behavior:** Evaluates colon-separated ratios (e.g., `5:4`, `3:2`) and returns a numerical pattern.
+- **Example:**
+```js
+ratio("1, 5:4, 3:2").mul(110).freq().s("piano")
+```
+
+##### `as(mapping)`
+- **Aliases / Synonyms:** None
+- **Parameters:** `mapping` (`string | Array`) — colon-separated control names or array of control names.
+- **Behavior:** Sets one or multiple control properties in a batch from colon-separated values.
+- **Example:**
+```js
+"c:.5 a:1 f:.25 e:.8".as("note:clip")
+"{0@2 0.25 0 0.5 .3 .5}%8".as("begin").s("sax_vib").clip(1)
+```
+
+#### Custom Parameters
+
+##### `createParam(name)`
+- **Parameters:** `name` (`string`) — parameter name.
+- **Behavior:** Creates a custom control parameter function (requires a custom output to give it meaning).
+- **Example:**
+```js
+let x = createParam('x')
+x(sine.range(0, 200))
+```
+
+##### `createParams(...names)`
+- **Parameters:** `names` (`...string`) — one or more parameter names.
+- **Behavior:** Creates multiple custom control parameter functions at once and returns them as an object.
+- **Example:**
+```js
+let { x, y } = createParams('x', 'y')
+x(sine.range(0, 200)).y(cosine.range(0, 200))
+```
+
+---
+
+### 5.5. Signals (Continuous Signals)
+
+**Source:** [https://strudel.cc/learn/signals/](https://strudel.cc/learn/signals/)
+
+Signals are continuous patterns (theoretically infinite resolution) that yield numbers when sampled at discrete points in time (e.g., via `.segment()`, `.struct()`, or by combining with a discrete pattern).
+
+#### Waveform & Random Signals (`0..1` and `-1..1` Variants)
+
+| Signal (`0..1`) | Bipolar Variant (`-1..1`) | Description | Example |
+| :--- | :--- | :--- | :--- |
+| `saw` | `saw2` | Sawtooth signal | `n(saw.range(0, 8).segment(8)).scale('C major')` |
+| `sine` | `sine2` | Sine wave signal | `n(sine.segment(16).range(0, 15)).scale("C:minor")` |
+| `cosine` | `cosine2` | Cosine wave signal | `n(stack(sine, cosine).segment(16).range(0, 15)).scale("C:minor")` |
+| `tri` | `tri2` | Triangle wave signal | `n(tri.segment(8).range(0, 7)).scale("C:minor")` |
+| `square` | `square2` | Square wave signal | `n(square.segment(4).range(0, 7)).scale("C:minor")` |
+| `rand` | `rand2` | Continuous random float | `s("bd*4,hh*8").cutoff(rand.range(500, 8000))` |
+
+#### Specialized, Time, Custom & Mouse Signals
+
+##### `perlin`
+- **Parameters:** None (signal)
+- **Behavior:** Continuous Perlin noise in range `0..1`.
+- **Example:**
+```js
+s("bd*4,hh*8").cutoff(perlin.range(500, 8000))
+```
+
+##### `irand(ipat)`
+- **Parameters:** `ipat` (`number`) — exclusive upper bound `n`.
+- **Behavior:** Continuous pattern of random integers from `0` to `n - 1`.
+- **Example:**
+```js
+n(irand(8)).struct("x x*2 x x*3").scale("C:minor")
+```
+
+##### `brand`
+- **Parameters:** None (signal)
+- **Behavior:** Continuous binary random pattern returning `0` or `1`.
+- **Example:**
+```js
+s("hh*10").pan(brand)
+```
+
+##### `brandBy(pPat)`
+- **Parameters:** `pPat` (`number`) — probability (`0..1`) of returning `1`.
+- **Behavior:** Continuous binary random pattern returning `1` with probability `pPat`, else `0`.
+- **Example:**
+```js
+s("hh*10").pan(brandBy(0.2))
+```
+
+##### `time`
+- **Parameters:** None (signal)
+- **Behavior:** Continuous signal representing the current cycle time.
+
+##### `signal(func)`
+- **Parameters:** `func` (`function`) — function of cycle time `t => value`.
+- **Behavior:** Creates a custom continuous signal defined by `func`.
+- **Example:**
+```js
+signal(t => t % 1).segment(16).range(30, 40).note()
+signal(t => Math.pow(t, 2) % 1).range(40, 60).add(5).segment(16)
+  .off(0, x => x.add(7)).note().s("gm_electric_guitar_jazz,gm_epiano")
+```
+
+##### `mousex`
+- **Aliases / Synonyms:** `mouseX`
+- **Parameters:** None (signal)
+- **Behavior:** Continuous signal of the mouse X position in range `0..1`.
+- **Example:**
+```js
+n(mousex.segment(4).range(0, 7)).scale("C:minor")
+```
+
+##### `mousey`
+- **Aliases / Synonyms:** `mouseY`
+- **Parameters:** None (signal)
+- **Behavior:** Continuous signal of the mouse Y position in range `0..1`.
+- **Example:**
+```js
+n(mousey.segment(4).range(0, 7)).scale("C:minor")
+```
+
+---
+
+### 5.6. Random Modifiers
+
+**Source:** [https://strudel.cc/learn/random-modifiers/](https://strudel.cc/learn/random-modifiers/)
+
+##### `choose(...xs)`
+- **Parameters:** `xs` (`any`) — values or patterns to choose from.
+- **Returns:** `Pattern` (continuous).
+- **Behavior:** Randomly selects from the given elements continuously.
+- **Example:**
+```js
+note("c2 g2!2 d2 f1").s(choose("sine", "triangle", "bd:6"))
+```
+
+##### `wchoose(...pairs)`
+- **Parameters:** `pairs` (`any`) — `[value, weight]` arrays.
+- **Returns:** `Pattern` (continuous).
+- **Behavior:** Randomly selects from the given elements according to their weights.
+- **Example:**
+```js
+note("c2 g2!2 d2 f1").s(wchoose(["sine", 10], ["triangle", 1], ["bd:6", 1]))
+```
+
+##### `chooseCycles(...xs)`
+- **Aliases / Synonyms:** `randcat`
+- **Mini-Notation:** `"bd | hh | sd"`
+- **Returns:** `Pattern`
+- **Behavior:** Picks one element at random each cycle.
+- **Example:**
+```js
+chooseCycles("bd", "hh", "sd").s().fast(8) // s("bd | hh | sd").fast(8)
+```
+
+##### `wchooseCycles(...pairs)`
+- **Aliases / Synonyms:** `wrandcat`
+- **Parameters:** `pairs` — `[value, weight]` arrays (weights can themselves be patterns).
+- **Returns:** `Pattern`
+- **Behavior:** Picks one element at random each cycle according to its weight.
+- **Example:**
+```js
+wchooseCycles(["bd", 10], ["hh", 1], ["sd", 1]).s().fast(8)
+wchooseCycles(["bd(3,8)", "<5 0>"], ["hh hh hh", 3]).fast(4).s()
+```
+
+##### `degradeBy(amount)`
+- **Parameters:** `amount` (`number`) — removal probability (`0` = 0% removed, `1` = 100% removed).
+- **Mini-Notation:** `"?amount"` (e.g., `s("[hh?0.2]*8")`)
+- **Returns:** `Pattern`
+- **Behavior:** Randomly removes events with probability `amount`.
+- **Example:**
+```js
+s("hh*8").degradeBy(0.2) // s("[hh?0.2]*8")
+```
+
+##### `degrade()`
+- **Parameters:** None
+- **Mini-Notation:** `"?"` (e.g., `s("[hh?]*8")`)
+- **Returns:** `Pattern`
+- **Behavior:** Randomly removes 50% of events. Shorthand for `.degradeBy(0.5)`.
+- **Example:**
+```js
+s("hh*8").degrade() // s("[hh?]*8")
+```
+
+##### `undegradeBy(amount)`
+- **Parameters:** `amount` (`number`) — `0` = 100% chance of removal, `1` = 0% chance of removal.
+- **Returns:** `Pattern`
+- **Behavior:** Inverse of `degradeBy`: events removed by `degradeBy` are kept by `undegradeBy` and vice versa.
+- **Example:**
+```js
+s("hh*10").layer(
+  x => x.degradeBy(0.2).pan(0),
+  x => x.undegradeBy(0.8).pan(1)
+)
+```
+
+##### `undegrade()`
+- **Parameters:** None
+- **Returns:** `Pattern`
+- **Behavior:** Inverse of `degrade`. Shorthand for `.undegradeBy(0.5)`.
+- **Example:**
+```js
+s("hh*10").layer(
+  x => x.degrade().pan(0),
+  x => x.undegrade().pan(1)
+)
+```
+
+##### `sometimesBy(probability, func)`
+- **Parameters:** `probability` (`number | Pattern`, `0..1`); `func` (`function`) — transformation to apply.
+- **Returns:** `Pattern`
+- **Behavior:** Randomly applies `func` per event with probability `probability`.
+- **Example:**
+```js
+s("hh*8").sometimesBy(.4, x => x.speed("0.5"))
+```
+
+##### `someCyclesBy(probability, func)`
+- **Parameters:** `probability` (`number | Pattern`, `0..1`); `func` (`function`) — transformation to apply.
+- **Returns:** `Pattern`
+- **Behavior:** Randomly applies `func` on a cycle-by-cycle basis with probability `probability`.
+- **Example:**
+```js
+s("bd,hh*8").someCyclesBy(.3, x => x.speed("0.5"))
+```
+
+##### Probability Shorthands
+
+| Function | Equivalent | Granularity | Example |
+| :--- | :--- | :--- | :--- |
+| `never(fn)` | `.sometimesBy(0, fn)` | Event (0%) | `s("hh*8").never(x => x.speed("0.5"))` |
+| `almostNever(fn)` | `.sometimesBy(0.1, fn)` | Event (10%) | `s("hh*8").almostNever(x => x.speed("0.5"))` |
+| `rarely(fn)` | `.sometimesBy(0.25, fn)` | Event (25%) | `s("hh*8").rarely(x => x.speed("0.5"))` |
+| `sometimes(fn)` | `.sometimesBy(0.5, fn)` | Event (50%) | `s("hh*8").sometimes(x => x.speed("0.5"))` |
+| `often(fn)` | `.sometimesBy(0.75, fn)` | Event (75%) | `s("hh*8").often(x => x.speed("0.5"))` |
+| `almostAlways(fn)` | `.sometimesBy(0.9, fn)` | Event (90%) | `s("hh*8").almostAlways(x => x.speed("0.5"))` |
+| `always(fn)` | `.sometimesBy(1, fn)` | Event (100%) | `s("hh*8").always(x => x.speed("0.5"))` |
+| `someCycles(fn)` | `.someCyclesBy(0.5, fn)` | Cycle (50%) | `s("bd,hh*8").someCycles(x => x.speed("0.5"))` |
+
+---
+
+### 5.7. Conditional Modifiers
+
+**Source:** [https://strudel.cc/learn/conditional-modifiers/](https://strudel.cc/learn/conditional-modifiers/)
+
+##### `lastOf(n, func)`
+- **Parameters:** `n` (`number`) — cycle interval; `func` (`function`) — transformation to apply.
+- **Returns:** `Pattern`
+- **Behavior:** Applies `func` every `n` cycles, starting on the last cycle of each `n`-cycle group.
+- **Example:**
+```js
+note("c3 d3 e3 g3").lastOf(4, x => x.rev())
+```
+
+##### `firstOf(n, func)`
+- **Parameters:** `n` (`number`) — cycle interval; `func` (`function`) — transformation to apply.
+- **Returns:** `Pattern`
+- **Behavior:** Applies `func` every `n` cycles, starting on the first cycle of each `n`-cycle group.
+- **Example:**
+```js
+note("c3 d3 e3 g3").firstOf(4, x => x.rev())
+```
+
+##### `when(binary_pat, func)`
+- **Parameters:** `binary_pat` (`Pattern`) — boolean/binary condition pattern; `func` (`function`) — transformation.
+- **Returns:** `Pattern`
+- **Behavior:** Applies `func` whenever `binary_pat` is in a truthy state.
+- **Example:**
+```js
+"c3 eb3 g3".when("<0 1>/2", x => x.sub("5")).note()
+```
+
+##### `chunk(n, func, pat?, back?, fast?)`
+- **Aliases / Synonyms:** `slowChunk`, `slowchunk`
+- **Parameters:** `n` (`number`), `func` (`function`), `pat` (`Pattern`), `back` (`boolean`), `fast` (`boolean`).
+- **Returns:** `Pattern`
+- **Behavior:** Divides a pattern into `n` parts and cycles through them, applying `func` to one part per cycle.
+- **Example:**
+```js
+"0 1 2 3".chunk(4, x => x.add(7)).scale("A:minor").note()
+```
+
+##### `chunkBack(n, func)`
+- **Aliases / Synonyms:** `chunkback` (TidalCycles equivalent: `chunk'`)
+- **Returns:** `Pattern`
+- **Behavior:** Like `chunk`, but cycles through parts in reverse order.
+- **Example:**
+```js
+"0 1 2 3".chunkBack(4, x => x.add(7)).scale("A:minor").note()
+```
+
+##### `fastChunk(n, func)`
+- **Aliases / Synonyms:** `fastchunk`
+- **Returns:** `Pattern`
+- **Behavior:** Like `chunk`, except source pattern cycles are not repeated for each set of chunks.
+- **Example:**
+```js
+"<0 8> 1 2 3 4 5 6 7".scale("C2:major").note()
+  .fastChunk(4, x => x.color('red')).slow(2)
+```
+
+##### `arp(indexPat)`
+- **Parameters:** `indexPat` (`Pattern | string`) — pattern of indices.
+- **Behavior:** Selects indices from stacked notes (arpeggiates stacked chords).
+- **Example:**
+```js
+note("<[c,eb,g]!2 [c,f,ab] [d,f,ab]>").arp("0 [0,2] 1 [0,2]")
+```
+
+##### `arpWith(func)` *(Experimental)*
+- **Parameters:** `func` (`function`) — selector function receiving `haps` (e.g., `haps => haps[2]`).
+- **Behavior:** Selects indices/events from stacked notes using a custom function.
+- **Example:**
+```js
+note("<[c,eb,g]!2 [c,f,ab] [d,f,ab]>").arpWith(haps => haps[2])
+```
+
+##### `struct(...args)`
+- **Parameters:** `args` (`any`) — rhythmic structure pattern (truthy/falsy tokens like `x` / `~` or `1` / `0`).
+- **Returns:** `Pattern`
+- **Behavior:** Applies the given rhythmic structure to the pattern.
+- **Example:**
+```js
+note("c,eb,g").struct("x ~ x ~ ~ x ~ x ~ ~ ~ x ~ x ~ ~").slow(2)
+```
+
+##### `mask`, `reset`, `restart`, `hush`
+- **Upstream Docs Note:** On [https://strudel.cc/learn/conditional-modifiers/](https://strudel.cc/learn/conditional-modifiers/), these four headings are listed in the page TOC/body, but the site currently renders `Could not load docs for $Pattern#mask`, `$Pattern#reset`, `$Pattern#restart`, and `$Pattern#hush` with no inline body text or examples.
+
+##### `invert()`
+- **Aliases / Synonyms:** `inv`
+- **Parameters:** None
+- **Behavior:** Swaps `1`s and `0`s in a binary pattern.
+- **Example:**
+```js
+s("bd").struct("1 0 0 1 0 0 1 0".lastOf(4, invert))
+```
+
+##### `pick(xs)` / `pick(pat, xs)`
+- **Parameters:** `pat` (`Pattern`) — index or key pattern; `xs` (`Array | Object | Pattern`) — list of patterns/values, lookup object, or pattern of objects.
+- **Returns:** `Pattern`
+- **Behavior:** Picks patterns or plain values by index (from a list) or by name (from a lookup object), preserving the structure of the selected patterns. Can also pick a field out of a pattern of control objects.
+- **Example:**
+```js
+note("<0 1 2!2 3>".pick(["g a", "e f", "f g f g", "g c d"]))
+s("<a!2 [a,b] b>".pick({ a: "bd(3,8)", b: "sd sd" }))
+// Pick a field from a pattern of control objects:
+const pat = sound("bd cp").speed("<2 3>")
+pat.fast("speed".pick(pat))
+```
+
+##### `pickmod(xs)` / `pickmod(pat, xs)`
+- **Parameters:** `pat` (`Pattern`), `xs` (`*`).
+- **Returns:** `Pattern`
+- **Behavior:** Same as `pick`, but out-of-range numeric indices wrap around modulo list length instead of clamping to the maximum value (e.g., index 5 of a 3-item list picks the 2nd item).
+
+##### `pickF(lookupPat, lookup)`
+- **Parameters:** `pat` (`Pattern`), `lookup` (`Pattern`) — pattern of indices or names; `lookup` (`Array<function> | Object`) — array or map of functions.
+- **Returns:** `Pattern`
+- **Behavior:** Uses a pattern of indices or keys to select which transformation function to apply to another pattern.
+- **Example:**
+```js
+s("bd [rim hh]").pickF("<0 1 2>", [rev, jux(rev), fast(2)])
+note("<c2 d2>(3,8)").s("square")
+  .pickF("<jr l> f", { jr: jux(rev), f: fast(2), l: x => x.lpf(800) })
+```
+
+##### `pickmodF(lookupPat, lookup)`
+- **Parameters:** Same as `pickF`.
+- **Returns:** `Pattern`
+- **Behavior:** Same as `pickF`, wrapping out-of-range numeric indices around the function list length.
+
+##### `pickRestart(xs)` / `pickRestart(pat, xs)`
+- **Parameters:** `pat` (`Pattern`), `xs` (`*`).
+- **Returns:** `Pattern`
+- **Behavior:** Like `pick`, but restarts the chosen pattern whenever its index/key is triggered.
+- **Example:**
+```js
+"<a@2 b@2 c@2 d@2>".pickRestart({
+  a: n("0 1 2 0"),
+  b: n("2 3 4 ~"),
+  c: n("[4 5] [4 3] 2 0"),
+  d: n("0 -3 0 ~")
+}).scale("C:major").s("piano")
+```
+
+##### `pickmodRestart(xs)` / `pickmodRestart(pat, xs)`
+- **Parameters:** `pat` (`Pattern`), `xs` (`*`).
+- **Returns:** `Pattern`
+- **Behavior:** Same as `pickRestart`, with modulo index wrapping.
+
+##### `pickReset(xs)` / `pickReset(pat, xs)`
+- **Parameters:** `pat` (`Pattern`), `xs` (`*`).
+- **Returns:** `Pattern`
+- **Behavior:** Like `pick`, but resets the chosen pattern when its index/key is triggered.
+
+##### `pickmodReset(xs)` / `pickmodReset(pat, xs)`
+- **Parameters:** `pat` (`Pattern`), `xs` (`*`).
+- **Returns:** `Pattern`
+- **Behavior:** Same as `pickReset`, with modulo index wrapping.
+
+##### `inhabit(xs)` / `inhabit(pat, xs)`
+- **Aliases / Synonyms:** `pickSqueeze`
+- **Parameters:** `pat` (`Pattern`), `xs` (`*`).
+- **Returns:** `Pattern`
+- **Behavior:** Picks patterns/values from a list or lookup object like `pick`, but squeezes each selected pattern's cycle into the duration of the selecting ("inhabited") event.
+- **Example:**
+```js
+let a = s("bd(3,8)")
+let b = s("cp sd")
+"<a b [a,b]>".inhabit({ a, b })
+```
+
+##### `inhabitmod(xs)` / `inhabitmod(pat, xs)`
+- **Aliases / Synonyms:** `pickmodSqueeze`
+- **Parameters:** `pat` (`Pattern`), `xs` (`*`).
+- **Returns:** `Pattern`
+- **Behavior:** Same as `inhabit`, with modulo index wrapping.
+
+##### `squeeze(pat, xs)`
+- **Parameters:** `pat` (`Pattern`) — pattern of integer indices; `xs` (`Array`) — list of values/patterns.
+- **Returns:** `Pattern`
+- **Behavior:** Picks from `xs` via integer index and compresses the selected pattern to fit the duration of the selecting event.
+- **Example:**
+```js
+note(squeeze("<0@2 [1!2] 2>", ["g a", "f g f g", "g a c d"]))
+```
+
+---
+
+### 5.8. Accumulation Modifiers
+
+**Source:** [https://strudel.cc/learn/accumulation/](https://strudel.cc/learn/accumulation/)
+
+##### `superimpose(...funcs)`
+- **Parameters:** `funcs` (`...function`) — transformation function(s).
+- **Behavior:** Layers the result of `funcs` on top of the original pattern.
+- **Example:**
+```js
+"<0 2 4 6 ~ 4 ~ 2 0!3 ~!5>*8"
+  .superimpose(x => x.add(2))
+  .scale('C minor').note()
+```
+
+##### `layer(...funcs)`
+- **Parameters:** `funcs` (`...function`) — transformation function(s).
+- **Behavior:** Layers the results of `funcs` together *without* including the unmodified original pattern.
+- **Example:**
+```js
+"<0 2 4 6 ~ 4 ~ 2 0!3 ~!5>*8"
+  .layer(x => x.add("0,2"))
+  .scale('C minor').note()
+```
+
+##### `off(time, func)`
+- **Parameters:** `time` (`Pattern | number`) — cycle offset delay; `func` (`function`) — transformation to apply.
+- **Behavior:** Superimposes the result of `func` on top of the original pattern, delayed by `time`.
+- **Example:**
+```js
+"c3 eb3 g3".off(1/8, x => x.add(7)).note()
+```
+
+##### `echo(times, time, feedback)`
+- **Parameters:** `times` (`number`) — number of repetitions; `time` (`number`) — cycle offset between iterations; `feedback` (`number`) — velocity multiplier per iteration.
+- **Behavior:** Superimposes and offsets the pattern `times` times while gradually scaling velocity by `feedback`.
+- **Example:**
+```js
+s("bd sd").echo(3, 1/6, .8)
+```
+
+##### `echoWith(times, time, func)`
+- **Aliases / Synonyms:** `echowith`, `stutWith`, `stutwith`
+- **Parameters:** `times` (`number`) — repetitions; `time` (`number`) — cycle offset between iterations; `func` (`(pattern, index) => Pattern`) — function applied per iteration with iteration index `n`.
+- **Behavior:** Superimposes and offsets `times` times, applying `func(p, n)` on each iteration.
+- **Example:**
+```js
+"<0 [2 4]>"
+  .echoWith(4, 1/8, (p, n) => p.add(n * 2))
+  .scale("C:minor").note()
+```
+
+##### `stut(times, feedback, time)` *(Deprecated)*
+- **Parameters:** `times` (`number`) — repetitions; `feedback` (`number`) — velocity multiplier; `time` (`number`) — cycle offset.
+- **Behavior:** Deprecated equivalent of `echo` with the last two parameters (`feedback` and `time`) swapped.
+- **Example:**
+```js
+s("bd sd").stut(3, .8, 1/6)
+```
+
+---
+
+### 5.9. Low-Frequency Oscillators (LFOs)
+
+**Source:** [https://strudel.cc/learn/lfo/](https://strudel.cc/learn/lfo/)
+
+#### Signals vs. LFOs
+- **Signals** (`sine`, `saw`, etc.) perform **pattern-level** modulation (sampled at event triggers).
+- **`.lfo()`** performs continuous **audio-level** modulation.
+
+#### `.lfo(config?, id?)`
+- **Parameters:**
+  - `config` (`object`, optional) — JSON object of key/value pairs (each value may itself be a Strudel pattern).
+  - `id` (`number | string`, optional, passed *outside* the `config` object) — references an existing LFO by 0-based index (`0`, `1`, ...) or custom string name to modify it later in the chain.
+- **Default target:** Modulates the control parameter immediately preceding `.lfo()` (e.g., `s("saw").lfo()` modulates frequency; `s("saw").lpf(800).lfo()` modulates `lpf`).
+
+#### `config` Parameters & Aliases
+
+| Key | Alias(es) | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `control` | `c` | Preceding param | Target parameter name to modulate (even implicit params like `'gain'`). |
+| `rate` | `r` | — | Oscillation frequency in Hz (oscillations per second). |
+| `sync` | `s` | — | Cycle-synced frequency expressed as "times per cycle". |
+| `depth` | `dr`, `dep` | `1` | Relative modulation depth. `1` oscillates ±50% around the base value (e.g., `freq(64)` oscillates `32..96`). |
+| `depthabs` | `da` | — | Absolute modulation depth (e.g., `250` modulates `lpf(800)` by ±250 Hz). |
+| `dcoffset` | `dc` | `-0.5` | Shifts modulation center. `0` = strictly upward (increase/constant), `-0.5` = centered, `-1` = strictly downward (decrease/constant). |
+| `shape` | `sh` | `'triangle'` (`0`) | Waveform shape name or numeric index (see table below). |
+| `skew` | `sk` | `0.5` | Applies to `triangle` (`0` = saw, `1` = ramp) and `square` (pulse width). |
+| `curve` | — | `1` | Raises LFO output to the power of `curve` (`> 1` more intense, `0..1` less intense). |
+| `fxi` | — | — | 0-based effect index when targeting an effect inside `FX(...)`. |
+| `subControl` | `sc` | Frequency (`r`/`s`) | Target parameter of a preceding LFO when modulating an LFO with another LFO (e.g., `'skew'`, `'depth'`). |
+
+#### LFO Shape Numbers
+
+| Shape Name | Number |
+| :--- | :--- |
+| `triangle` | `0` |
+| `sine` | `1` |
+| `ramp` | `2` |
+| `saw` | `3` |
+| `square` | `4` |
+
+#### Examples
+
+```js
+// Modulate preceding parameter (lpf) with cycle-synced rate and absolute depth
+s("saw").lpf(800).lfo({ sync: "<2 4 8 0.5>", da: "250", dc: "<-0.5 -1 -0.5 0>" })
+
+// Named LFOs referenced later by id
+s("saw").lfo({}, "lfo_freq_saw").lpf(800)
+  .lfo({ s: "<4 8 0.5>" }, "lfo_lpf")
+  .sometimes(x => x.lfo({ dr: "4" }, "<lfo_lpf lfo_freq_saw>"))
+
+// Target an effect inside FX() using fxi (0-based)
+s("saw").FX(
+  distort(3),
+  gain(0.3), // fxi: 1
+  lpf(400)
+).lfo({ s: 16, dr: 2, c: "gain", fxi: 1 })
+
+// LFO modulating another LFO's skew via subControl (sc)
+s("saw").lpf(400).gain(0.8)
+  .lfo({ s: 4, dr: 2, c: "gain" })
+  .lfo({ s: 0.3, sc: "skew" })
+```
+
+---
+
+### 5.10. Tonal Functions
+
+**Source:** [https://strudel.cc/learn/tonal/](https://strudel.cc/learn/tonal/)
+
+Powered by `tonaljs` for musical harmony, scale, and transposition operations.
+
+##### `voicing()`
+- **Parameters:** Configured via chained control parameters (all optional except `chord`; passing a pattern of strings directly to `voicing` interprets them as chords):
+  - `chord` — note followed by chord symbol (e.g., `C`, `Am`, `G7`, `Bb^7`).
+  - `dict` — voicing dictionary name (e.g., `'ireal'`); falls back to default dictionary.
+  - `anchor` — reference note used to align the chord.
+  - `mode` — alignment rule relative to `anchor`:
+    - `below`: top note `<= anchor`
+    - `duck`: top note `< anchor` (anchor excluded)
+    - `above`: bottom note `>= anchor`
+    - `root`: bottom note is the lowest root of the chord `>= anchor`
+    - `oldabove`: legacy (buggy) `above` behavior
+    - `oldroot`: legacy (buggy) `root` behavior
+  - `offset` — whole number shifting the voicing up or down to the next voicing.
+  - `n` — plays the voicing like a scale; overshooting numbers wrap by octave.
+- **Behavior:** Converts chord symbols into playable note voicings.
+- **Example:**
+```js
+n("0 1 2 3").chord("<C Am F G>").voicing()
+
+chord("<C^7 A7b13 Dm7 G7>*2").dict('ireal').layer(
+  x => x.struct("[~ x]*2").voicing(),
+  x => n("0*4").set(x).mode("root:g2").voicing().s('sawtooth').cutoff("800:4:2")
+)
+```
+
+##### `scale(name)`
+- **Parameters:** `name` (`string | Pattern`) — scale specification (e.g., `"C:major"`, `'C4 bebop major'`).
+- **Upstream Docs Note:** Listed as a section heading on [https://strudel.cc/learn/tonal/](https://strudel.cc/learn/tonal/) with no inline body text on that page; used throughout Strudel to map numeric scale degrees (`n(...)`) to pitches.
+
+##### `transpose(semitones)`
+- **Parameters:** `semitones` (`number | string | Pattern`) — semitone count or scientific interval notation (e.g., `1P`, `-2M`, `4P`, `3m`).
+- **Behavior:** Transposes all notes by the specified semitones or musical intervals.
+- **Example:**
+```js
+"[c2 c3]*4".transpose("<0 -2 5 3>").note()
+"[c2 c3]*4".transpose("<1P -2M 4P 3m>").note()
+```
+
+##### `scaleTranspose(steps)`
+- **Parameters:** `steps` (`number | Pattern`) — number of scale degrees to shift.
+- **Behavior:** Transposes notes within the active scale by `steps` scale degrees.
+- **Example:**
+```js
+"[-8 [2,4,6]]*2"
+  .scale('C4 bebop major')
+  .scaleTranspose("<0 -1 -2 -3 -4 -5 -6 -4>*2")
+  .note()
+```
+
+##### `rootNotes(octave = 2)`
+- **Parameters:** `octave` (`number`, default `2`) — target octave for root notes.
+- **Behavior:** Extracts the root note of each chord symbol in the specified octave.
+- **Example:**
+```js
+"<C^7 A7b13 Dm7 G7>*2".rootNotes(3).note()
+
+"<C^7 A7b13 Dm7 G7>*2".layer(
+  x => x.voicings('lefthand').struct("[~ x]*2").note(),
+  x => x.rootNotes(2).note().s('sawtooth').cutoff(800)
+)
+```
+
+---
+
+### 5.11. Stepwise Functions *(Experimental)*
+
+**Source:** [https://strudel.cc/learn/stepwise/](https://strudel.cc/learn/stepwise/)
+
+#### Core Concepts
+- **Steps vs. Cycles:** Standard Strudel transforms operate relative to the cycle, whereas stepwise functions track and align an inferred "steps per cycle" count.
+- **Metrical level marker (`^`):** By default, top-level mini-notation elements count as 1 step each (e.g., `"a [b c] d e"` = 4 steps). Prefixing a sub-pattern with `^` (e.g., `"a [^b c] d e"`) counts steps relative to that sub-pattern's level (giving 8 steps: `b` and `c` are 1 step each, while `a`, `d`, `e` are 2 steps each).
+- **Legacy aliases note:** Older `s_`-prefixed aliases and `steps` (now `pace`) are deprecated and scheduled for removal.
+- **Patterned arguments:** Patterned arguments to stepwise functions (like `expand("3 2 1 1 2 3")`) are evaluated stepwise and `stepcat`-ed into one cycle; chain `.pace(n)` to normalize playback speed.
+
+#### Functions
+
+##### `pace(stepsPerCycle)` *(Experimental)*
+- **Aliases / Synonyms:** Formerly `steps` (deprecated)
+- **Parameters:** `stepsPerCycle` (`number`) — target number of steps per cycle.
+- **Mini-Notation:** `"{bd sd cp}%4"` or `"<bd sd cp>*4"`
+- **Behavior:** Speeds up or slows down a pattern so it plays at `stepsPerCycle` steps per cycle.
+- **Example:**
+```js
+sound("bd sd cp").pace(4)
+```
+
+##### `stepcat(...timepats)`
+- **Aliases / Synonyms:** `timeCat`, `timecat`
+- **Parameters:** `timepats` (`any`) — patterns or `[length, pattern]` pairs.
+- **Mini-Notation:** `"e3@3 g3"` (for weighted pairs) or `"bd sd cp hh hh"` (inferred steps)
+- **Behavior:** Concatenates patterns proportionally to their step count per cycle (inferred or explicit `[length, pattern]`).
+- **Example:**
+```js
+stepcat([3, "e3"], [1, "g3"]).note() // "e3@3 g3".note()
+stepcat("bd sd cp", "hh hh").sound() // "bd sd cp hh hh".sound()
+```
+
+##### `stepalt(...args)` *(Experimental)*
+- **Parameters:** `args` (`any`) — patterns or lists of patterns.
+- **Behavior:** Concatenates patterns stepwise like `stepcat`, but if an argument is a list, the whole pattern alternates between the elements in that list.
+- **Example:**
+```js
+stepalt(["bd cp", "mt"], "bd").sound() // "bd cp bd mt bd".sound()
+```
+
+##### `expand(factor)` *(Experimental)*
+- **Parameters:** `factor` (`number | Pattern`) — step-size expansion factor.
+- **Behavior:** Expands the step count/duration of the pattern by `factor`. Audible when combined with other stepwise functions (`stepcat`, `pace`) or given a patterned argument.
+- **Example:**
+```js
+sound("tha dhi thom nam").bank("mridangam").expand("3 2 1 1 2 3").pace(8)
+```
+
+##### `contract(factor)` *(Experimental)*
+- **Parameters:** `factor` (`number | Pattern`) — step-size contraction factor.
+- **Behavior:** Contracts the step size of the pattern by `factor` (inverse of `expand`).
+- **Example:**
+```js
+sound("tha dhi thom nam").bank("mridangam").contract("3 2 1 1 2 3").pace(8)
+```
+
+##### `extend(factor)` *(Experimental)*
+- **Parameters:** `factor` (`number | Pattern`) — repetition/density factor.
+- **Behavior:** Like `fast`, increases density by `factor`, *and* scales the step count accordingly. (`stepcat("a b".extend(2), "c d")` → `"a b a b c d"`, whereas `fast(2)` → `"[a b] [a b] c d"`).
+- **Example:**
+```js
+stepcat(
+  sound("bd bd - <cp hh>").extend(2),
+  sound("bd - sd -")
+).pace(8)
+```
+
+##### `take(n)` *(Experimental)*
+- **Parameters:** `n` (`number | Pattern`) — step count to keep (positive = from start, negative = from end).
+- **Behavior:** Keeps `n` steps from the pattern and drops the rest.
+- **Example:**
+```js
+"bd cp ht mt".take("2").sound()         // "bd cp".sound()
+"bd cp ht mt".take("1 2 3").sound()     // "bd bd cp bd cp ht".sound()
+"bd cp ht mt".take("-1 -2 -3").sound()  // "mt ht mt cp ht mt".sound()
+```
+
+##### `drop(n)` *(Experimental)*
+- **Parameters:** `n` (`number | Pattern`) — step count to drop (positive = from start, negative = from end).
+- **Behavior:** Drops `n` steps from the start or end of the pattern.
+- **Example:**
+```js
+"tha dhi thom nam".drop("0 1 2 3").sound().bank("mridangam")
+"tha dhi thom nam".drop("0 -1 -2 -3").sound().bank("mridangam")
+```
+
+##### `polymeter(...args)` *(Experimental)*
+- **Aliases / Synonyms:** `pm`
+- **Mini-Notation:** `"{c eb g, c2 g2}%6"`
+- **Behavior:** Aligns steps across patterns, repeating each until they fit the lowest common multiple of steps in one cycle.
+- **Example:**
+```js
+polymeter("c eb g", "c2 g2").note()
+```
+
+##### `shrink(n)` *(Experimental)*
+- **Parameters:** `n` (`number | Pattern`) — step decrement per repetition (positive = drop from start, negative = drop from end; optional `:count` in mini-notation limits repetition count).
+- **Behavior:** Progressively shrinks the pattern by `n` steps until empty (or for the specified count).
+- **Example:**
+```js
+note("0 1 2 3 4 5 6 7".scale("C:ritusen")).sound("folkharp")
+  .shrink("1 -1").pace(8)
+```
+
+##### `grow(n)` *(Experimental)*
+- **Parameters:** `n` (`number | Pattern`) — step increment per repetition (positive = grow from start, negative = grow from end; optional `:count` in mini-notation limits repetition count).
+- **Behavior:** Progressively grows the pattern by `n` steps until the full pattern plays (or for the specified count).
+- **Example:**
+```js
+note("0 1 2 3 4 5 6 7".scale("C:ritusen")).sound("folkharp")
+  .grow("1 -1").pace(8)
+```
+
+##### `tour(...patterns)` *(Experimental)*
+- **Parameters:** `patterns` (`...Pattern`) — list of patterns to insert the source pattern into.
+- **Behavior:** Inserts the source pattern into `patterns` starting at the end on the first repetition, then shifting backwards through the list on each successive repetition, concatenated stepwise into a single cycle (use `.pace()` to normalize speed).
+- **Example:**
+```js
+"[c g]".tour("e f", "e f g", "g f e c").note()
+  .sound("folkharp").pace(8)
+```
+
+##### `zip(...patterns)` *(Experimental)*
+- **Parameters:** `patterns` (`...Pattern`) — patterns whose steps are zipped together.
+- **Behavior:** Interleaves ("zips") the steps of the provided patterns into one dense cycle (use `.pace()` to normalize speed).
+- **Example:**
+```js
+zip("e f", "e f g", "g [f e] a f4 c").note()
+  .sound("folkharp").pace(8)
+```
+---
+
+## Part 6: Composition Recipes, Visual Feedback, Integrations, FAQ & Extra Reference
+
+### 6.1 Composition Recipes
+Source: https://strudel.cc/recipes/recipes/
+
+- **Arpeggios**:
+  - Manual: `note("c eb g c4").clip(2).s("gm_electric_guitar_clean")`
+  - Scale: `n("0 2 4 7").scale("C:minor").clip(2).s("gm_electric_guitar_clean")`
+  - Voicing: `n("0 1 2 3").chord("Cm").mode("above:c3").voicing().clip(2).s("gm_electric_guitar_clean")`
+  - Layered `off`: `"0".off(1/3, add(2)).off(1/2, add(4)).n().scale("C:minor").s("gm_electric_guitar_clean")`
+- **Chopping Breaks & Drum Loops**:
+```js
+samples('github:yaxu/clean-breaks')
+// Loop + chop (fit aligns duration, cut(1) stops overlap)
+s("amen/4").fit().chop(16).cut(1)
+  .sometimesBy(.5, ply("2"))
+  .sometimesBy(.25, mul(speed("-1")))
+
+// Reorder slices (keeps original speed unless fit() is used)
+s("amen/4").fit().slice(8, "<0 1 2 3 4*2 5 6 [6 7]>*2").cut(1).rarely(ply("2"))
+
+// Time-stretched slices (auto-adjusts playback speed, no fit() needed)
+s("amen").splice(8, "<0 1 2 3 4*2 5 6 [6 7]>*2").cut(1).rarely(ply("2"))
+```
+- **Basslines, Filter Envelopes, Layering & Detune**:
+```js
+// Filter envelope
+note("g1 bb1 <c2 eb2> d2").s("sawtooth").lpq(8).lpf(400).lpa(.1).lpd(.1).lpenv(4)
+// Voice layering (name:number:gain or .layer)
+note("<g1 bb1 d2 f1>").s("sawtooth, square:0:.5")
+note("<g1 bb1 d2 f1>").layer(x => x.s("sawtooth").vib(4), x => x.s("square").add(note(12)))
+// Detune / chorus & tape warble
+note("<g1 bb1 d2 f1>").add(note("0,.1")).s("sawtooth")
+note("<c4 bb f eb>*8").add(note(perlin.range(0,.5))).clip(2).s("gm_electric_guitar_clean")
+```
+- **Rhythm & Duration**: Polyrhythm `s("bd*2,hh*3")`, polymeter `s("<bd rim, hh hh oh>*4")`, sample bank run `n(run(8)).s("tabla").early(2/8)`. Duration controls: `.clip()` (relative to event duration, cuts samples), `.release()` (fade-out seconds, allows overlap), `.decay()` (envelope), `.end()` (relative to sample length).
+- **Wavetables**: Loop any sample (`note("<c eb g f>").s("bd").loop(1).loopEnd(.05)`) or use `wt_`-prefixed auto-looping wavetables (`samples('github:bubobubobubobubo/dough-waveforms')`, `.s("wt_dbass")`).
+
+### 6.2 Visual Feedback Widgets
+Source: https://strudel.cc/learn/visual-feedback/ , https://strudel.cc/reference/
+
+- **Highlighting**: Active mini-notation highlights automatically (`"..."` / `` `...` ``). Customize via `.color("cyan magenta")`, `.hsl(h,s,l)`/`.hsla(h,s,l,a)`, or `.markcss('text-decoration:underline')` (single quotes required).
+- **Global vs Inline**: Unprefixed (`.punchcard()`, `.scope()`) draws on the editor background (`all(pianoroll)` for all tracks). Prefix with `_` (`._punchcard()`, `._scope()`) for inline editor widgets.
+
+| Widget | Behavior | Key Options & Defaults |
+| :--- | :--- | :--- |
+| `pianoroll(opts)` / `punchcard(opts)` | Scrolling piano roll (`punchcard` includes downstream transforms and is lighter). | `cycles` (`4`), `playhead` (`0.5`), `vertical` (`0`), `labels` (`0`), `flipTime`/`flipValues` (`0`), `fold` (`0`), `active` (`#FFCA28`), `inactive` (`#7491D2`), `minMidi` (`10`), `maxMidi` (`90`), `autorange` (`0`) |
+| `wordfall(opts)` | Vertical pianoroll with event labels. | Same options as `pianoroll`. |
+| `spiral(opts)` | Rotating spiral visualization. | `stretch` (`1` = 360°/cycle), `size`, `thickness`, `cap` (`'butt'`/`'round'`/`'square'`), `inset` (`3`), `steady` (`1`), `fade` (`1`), `logSpiral` (`0`) |
+| `scope(cfg)` (`tscope`) | Time-domain audio oscilloscope. | `align` (`1`), `color` (`white`), `thickness` (`3`), `scale` (`0.25`), `pos` (`0`–`1`), `trigger` (`0`) |
+| `fscope(cfg)` | Frequency-domain oscilloscope. | `color` (`white`), `scale` (`0.25`), `pos` (`0`–`1`), `lean` (`0`–`1`), `min`, `max` |
+| `spectrum(cfg)` | Scrolling spectrum analyzer. | `thickness` (`3`), `speed` (`1`), `min` (`-80` dB), `max` (`0` dB) |
+| `pitchwheel(opts)` | Pitch circle within one octave. | `hapcircles`, `circle`, `edo`, `root`, `thickness`, `hapRadius`, `mode`, `margin` |
+| `print(opts)` / `_print(opts)` | Logs event values to console or inline widget. | `width` (`600`), `height` (`100`), `maxLines` (`500`), `round` (`4`), `padding` (`3`) |
+
+### 6.3 Music Metadata Tags
+Source: https://strudel.cc/learn/metadata/
+
+Declared in comments (`// @title My Song`, block comments `/* ... */`, or leading shorthand `// "My Song" @by Jane Doe`):
+- **Tags**: `@title`, `@by` (comma-separated, optional `<URL>`), `@license` (SPDX IDs e.g. `CC-BY-SA-4.0`), `@details` (supports multiline), `@url`, `@genre`, `@album`, `@tag`.
+- **REPL Search**: `by: Name`, `genre: jazz`, or unprefixed text (matches `@title`, `@by`, `@tag`).
+
+### 6.4 Mondo Notation
+Source: https://strudel.cc/learn/mondo-notation/
+
+Standalone pattern notation wrapped in `` mondo`...` ``:
+- `(fn arg1 arg2)` calls functions (outer parens optional: `s hh*8`).
+- `[]` = 1-cycle sequence, `<>` = multi-cycle alternation, `{}` = stepped sequence.
+- Infix operators: `*` (`fast`), `/` (`slow`), `!` (`extend`), `@` (`expand`), `%` (`pace`), `?` (`degradeBy`), `:` (`tail`), `..` (`range`), `,` (`stack`), `|` (`chooseIn`).
+- `#` chains methods (replaces JS `.`); `(# ...)` is lambda shorthand for `x => x...`; `$` stacks patterns; `def name [...]` binds variables:
+
+```text
+$ def melody [0 1 2 3]
+$ n melody # scale C4:minor # sometimes (# dec .1 # jux rev)
+```
+
+### 6.5 Hydra Visual Live Coding
+Source: https://strudel.cc/learn/hydra/
+
+- `await initHydra(opts)` enables Hydra visuals (`osc`, `shape`, `.out()`).
+- `H(pattern)` feeds Strudel patterns into Hydra (`shape(H("3 4 5 [6 7]*2")).out(o0)`).
+- `{detectAudio: true}` exposes `a.fft[0]`; `{feedStrudel: 1}` feeds Strudel's canvas into Hydra `s0`.
+
+### 6.6 CSound Integration (Experimental)
+Source: https://strudel.cc/learn/csound/
+
+- Powered by `@csound/browser`. Load `.orc` files via `await loadOrc('github:kunstmusik/csound-live-code/master/livecode.orc')` or inline via `` await loadCsound`instr CoolSynth ... endin` ``.
+- `.csound`: sends `p1` (instrument), `p2` (time), `p3` (duration), `p4` (Hz), `p5` (gain `0–1`).
+- `.csoundm`: sends `p4` (unrounded MIDI key `0–127`), `p5` (MIDI velocity `0–127`), `p6` (controls string). WebAudio effects do not apply to Csound output.
+
+### 6.7 Input Devices & Device Motion
+Sources: https://strudel.cc/learn/input-devices/ , https://strudel.cc/learn/devicemotion/ , https://strudel.cc/reference/
+
+- **Gamepad (`const gp = gamepad(0)`)**: Normalized `0–1` signals (and `-1..1` for `_2` sticks): face buttons (`a/b/x/y`, `tglA..Y`), shoulders (`lb/rb/lt/rt`, `tglLB..RT`), D-pad (`up/down/left/right` or `u/d/l/r`, `tgl*`), sticks (`x1/y1/x2/y2`, `l3/r3`), system (`start/back`), and sequences `gp.btnSequence('uuddlrlrba')`.
+- **Keyboard, Mouse & UI**: `keyDown("Control:j")`, `.whenKey("Control:j", fn)`, `mousex`/`mousey` (`0–1`), `slider(val, min=0, max=1, step?)`.
+- **Device Motion (`enableMotion()`)**: Normalized `0–1` mobile sensors: `accelerationX/Y/Z` (`accX/Y/Z`), `gravityX/Y/Z` (`gravX/Y/Z`), `rotationAlpha/Beta/Gamma` (`rotA/B/G`, `rotZ/X/Y`), `orientationAlpha/Beta/Gamma` (`oriA/B/G`, `oriZ/X/Y`), `absoluteOrientationAlpha/Beta/Gamma` (`absOri*`, not on iOS). Smooth with `.segment(n)` and map with `.range(min, max)`.
+
+### 6.8 Offline PWA, Core Pattern Model & FAQ
+Sources: https://strudel.cc/learn/pwa/ , https://strudel.cc/technical-manual/patterns/ , https://strudel.cc/learn/faq/
+
+- **Offline PWA**: Vite PWA (<1 MB); caches played samples from `raw.githubusercontent.com`, `freesound.org`/`cdn.freesound.org`, and `shabda.ndre.gr`.
+- **Core Pattern Model**: Pure functional reactive mapping from cycle time spans to immutable `haps` (`pattern.queryArc(0, 1)`).
+- **Track Arrangement Patterns**:
+  - `.mask("<0!24 1!40>")` and global sweeps `all(x => x.when("<0!7 1>", x => x.lpf(saw.range(200, 2000))))`.
+  - `arrange([2, silence], [18, cello])` repeats each pattern for its given cycle count.
+  - `pick` / `pickRestart`: `"<~@4 0@2 1@2>".pick(patterns)` (preserves better highlighting; `pickRestart` resets cycle 0 on pick).
+- **Audio Export**: REPL `export` tab, DAW stereo capture, SuperDirt, or OBS. Dev builds live at `warm.strudel.cc`.
+
+### 6.9 Additional Reference APIs
+Source: https://strudel.cc/reference/
+
+- **Modular & Custom DSP**: Kabelsalat modular engine `K(expr)` (exposes `sFreq`, `sGate`, `audioin()`, `S(strudelExpr)`), `.dough()` / `await initDough()`, `source(fn)` (`src`), `worklet(src, inputs)`, bytebeats `s("bytebeat").bbexpr('t*(t>>15^t>>66)')` + `bbst(t)`.
+- **Wavetable & Supersaw Extensions**: `tables(url)`, `wt`/`wavetablePosition`, `wtphaserand`, `warp`/`wavetableWarp`, `warpmode` (`none`, `asym`, `bendp`, `bendm`, `bendmp`, `sync`, `quant`, `fold`, `pwm`, `orbit`, `spin`, `chaos`, `primes`, `binary`, `brownian`, `reciprocal`, `wormhole`, `logistic`, `sigmoid`, `fractal`, `flip`), `unison`, `detune`, `spread`, `pw`/`pwrate`/`pwsweep`.
+- **Buses, Ordered FX & Universal Modulators**: `bus(id)`, `busgain`, `s("bus")`, `bmod({...})`, `.FX(fx1, fx2, ...)` + `.fxr(s)`, `.env({ c, sc, dep, da, a, d, s, r, ac, dc, rc, fxi, id })`, `ftype` (`12db`/`ladder`/`24db`), `drive`, `fanchor`, `djf`, `distorttype` (`fold`, `chebyshev`, `scurve`, `diode`, `asym`, `sinefold`, `hard`, `soft`, `cubic`), `transient("att:sus")`, `chorus`, convolution reverb `iresponse`/`ir` + `irbegin` + `irspeed`.
+- **Advanced Pattern & Arrangement APIs**: `seqPLoop([start, end, pat], ...)`, `inhabit`/`pickSqueeze`, `pickF`, `pickOut`, `pickReset`, `xfade(a, pos, b)`, `each(fn)`, `bite(n, slices)`, `isobite(struct)`, `scrub("pos:speed")`, `striate(n)`, `stretch(factor)`, `beat("0,7,10", 16)`, `morph(from, to, by)`, `euclidish(p, s, groove)`, `brak`, `press`/`pressBy`, `hurry(n)`, `compress(s, e)`, `focus(s, e)`, `revv` (whole multi-cycle reverse), `inside`/`outside`, `chunkBack`/`chunkInto`/`fastChunk`, `into`, `plyWith`/`plyForEach`, `echo`/`echoWith`, `juxBy`/`juxFlip`/`juxFlipBy`, `setDefaultJoin(...)`, `as("note:clip")`, `open`/`close`, `berlin`, `seed(n)`/`withSeed(fn)`, `useRNG('legacy'|'precise')`, `binary(n)`/`binaryN(n, bits)`, `withBase("220:1")`, `ftranspose`, `edoScale`, `ratio`, `arp`/`arpWith`, `tag`, `filter`/`filterHaps`/`filterValues`/`filterWhen`, `onSchedule`, `getDuration`, `setGainCurve`, `setMaxPolyphony(128)`, `drawLine`, `log`/`logValues`.
+
+
+---
+
+## Part 7: TuneLM Verifier Sound Catalog & Offline Execution Rules
+
+> This appendix defines the **exact sound palette and execution rules** supported by the TuneLM V2 offline Strudel verifier and Superdough WAV renderer. Every generated Strudel script MUST strictly adhere to these rules and only reference sounds from the verified catalog below.
+
+### 7.1 Mandatory Offline Execution & Structural Rules
+1. **No External Sample Loaders:** NEVER call `samples('github:...')`, `samples('shabda:...')`, `samples({...})`, `fetch(...)`, or load HTTP URLs. Use any built-in waveform/zzfx synth, `piano` / `.piano()`, default drum abbreviations, verified `.bank('...')` drum machines, `gm_*` General MIDI soundfonts, or official prebaked Strudel sample packs (`vcsl` acoustic/world percussion like `bongo`/`conga`/`darbuka`/`framedrum`, `mridangam`, `wt_digital`/`wt_vgame`, and classic `Dirt-Samples` like `tabla`, `tabla2`, `sitar`, `casio`, `east`, `jazz`, `metal`, `space`, `arpy`, `moog`, `pluck`).
+2. **Always Set Explicit Tempo:** Always start with `setcpm(bpm / beats_per_cycle)` (e.g., `setcpm(122/4)` for 122 BPM in 4/4) or `setcps(bpm / 60 / beats_per_cycle)`.
+3. **Evolving Multi-Section Form (20–40s Compositions):** Never output a static 1-bar loop. Structure pieces across the full clip duration with faithful bar-by-bar phrasing and musical sections (intro, groove, build, drop/chorus, bridge/outro) using `const` phrase blocks with `cat(...)` + `arrange([4, intro], [8, main], [4, outro])`, `.mask(...)`, `.when(...)`, and LFO/filter automation.
+4. **Video Cut-Cycle Alignment Math:** For video scoring with cut timestamps `cut_sec`, compute exact cycle positions `cut_cycle = cut_sec * cps` (where `cps = cpm / 60`) and place drum entries, drops, harmonic shifts, or `arrange()` / `.mask()` transitions on exact `cut_cycle` boundaries.
+5. **Clean Gain Staging:** Balance layer `.gain(...)` levels naturally for the genre so every melodic, harmonic, bass, and rhythmic voice sits clearly in the mix (`RMS >= -38 dBFS`) without extreme runaway clipping.
+6. **Valid JS Declarations:** Use `const` or `let` freely (either at the top or interleaved above each `$:` track section, or before a final `stack(...)` / `arrange(...)`). Do not leave muted `_$:` tracks as the only output.
+7. **Full Offline Effects Support:** All standard Strudel audio effects work natively offline — including `.lpf()`, `.hpf()`, `.bpf()`, `.lpq()`, `.room()`, `.roomsize()`, `.delay()`, `.phaser()`, `.phaserdepth()`, `.distort()`, `.crush()`, `.coarse()`, `.shape()`, `.tremolo()`, `.vib()`, `.vowel()`, `.pan()`, `.clip()`, `.legato()`, `.cut()`, `.orbit()`, `.jux()`, `.compressor()`, `.fm()`, `.detune()`, ADSR, and `.gain()`.
+
+### 7.2 Built-In Waveforms, Noise & Unbanked Sounds (26)
+- **Oscillators / Synths:** `sine`, `triangle`, `sawtooth`, `square`, `supersaw`
+- **Noise:** `white`, `pink`, `brown`, `noise`
+- **Acoustic Piano:** `piano`
+- **Default Unbanked Drum Kit:** `bd` (kick), `sd` (snare), `rim` (rimshot), `cp` (clap), `hh` (closed hat), `oh` (open hat), `cr` (crash), `rd` (ride), `ht` (high tom), `mt` (mid tom), `lt` (low tom), `cb` (cowbell), `sh` (shaker), `tb` (tambourine), `brk`, `misc`
+
+### 7.3 Verified Drum Machine Banks (71) — Use via `.bank('BankName')`
+- **Classic Electronic / Hip-Hop / House / Techno:** `RolandTR909`, `RolandTR808`, `RolandTR707`, `RolandTR606`, `RolandTR505`, `RolandTR626`, `RolandTR727`, `AkaiLinn`, `AkaiMPC60`, `MPC1000`, `LinnDrum`, `Linn9000`, `LinnLM1`, `LinnLM2`, `OberheimDMX`, `EmuSP12`, `EmuDrumulator`, `AlesisHR16`, `AlesisSR16`, `RolandR8`, `RolandMC303`, `RolandMC202`
+- **Vintage / Lo-Fi / Synth-Pop / Experimental:** `CasioRZ1`, `CasioSK1`, `CasioVL1`, `RhythmAce`, `RolandCompurhythm78`, `RolandCompurhythm1000`, `RolandCompurhythm8000`, `BossDR110`, `BossDR220`, `BossDR55`, `BossDR550`, `KorgMinipops`, `KorgKPR77`, `KorgKR55`, `KorgDDM110`, `KorgKRZ`, `KorgM1`, `KorgPoly800`, `KorgT3`, `SimmonsSDS400`, `SimmonsSDS5`, `SequentialCircuitsDrumtracks`, `SequentialCircuitsTom`, `YamahaRX5`, `YamahaRX21`, `YamahaRM50`, `YamahaRY30`, `YamahaTG33`
+- **Modular / Specialty Banks:** `AJKPercusyn`, `AkaiXR10`, `DoepferMS404`, `EmuModular`, `MFB512`, `MoogConcertMateMG1`, `RhodesPolaris`, `RolandD110`, `RolandD70`, `RolandDDR30`, `RolandJD990`, `RolandMT32`, `RolandS50`, `RolandSH09`, `RolandSystem100`, `SakataDPM48`, `SergeModular`, `SoundmastersR88`, `UnivoxMicroRhythmer12`, `ViscoSpaceDrum`, `XdrumLM8953`
+
+*(Note: Not every bank contains every drum piece. If a piece is absent in a vintage bank, prefer core abbreviations `bd`, `sd`, `hh`, `oh`, `cp`, `rim`, `lt`, `mt`, `ht`, `cr`, `rd` on `RolandTR808`, `RolandTR909`, `RolandTR707`, `AkaiLinn`, `LinnDrum`, or unbanked defaults.)*
+
+### 7.4 Verified General MIDI Soundfont Instruments (125) — Use via `.s("gm_...")`
+- **Pianos, Keys & Organs:** `gm_piano`, `gm_epiano1`, `gm_epiano2`, `gm_clavinet`, `gm_harpsichord`, `gm_celesta`, `gm_drawbar_organ`, `gm_percussive_organ`, `gm_rock_organ`, `gm_church_organ`, `gm_reed_organ`, `gm_accordion`, `gm_bandoneon`, `gm_harmonica`
+- **Basses:** `gm_acoustic_bass`, `gm_electric_bass_finger`, `gm_electric_bass_pick`, `gm_fretless_bass`, `gm_slap_bass_1`, `gm_slap_bass_2`, `gm_synth_bass_1`, `gm_synth_bass_2`, `gm_contrabass`
+- **Guitars & Plucked Strings:** `gm_acoustic_guitar_nylon`, `gm_acoustic_guitar_steel`, `gm_electric_guitar_jazz`, `gm_electric_guitar_clean`, `gm_electric_guitar_muted`, `gm_overdriven_guitar`, `gm_distortion_guitar`, `gm_guitar_harmonics`, `gm_guitar_fret_noise`, `gm_orchestral_harp`, `gm_banjo`, `gm_dulcimer`, `gm_sitar`, `gm_koto`, `gm_shamisen`
+- **Strings, Choir & Orchestra:** `gm_violin`, `gm_viola`, `gm_cello`, `gm_fiddle`, `gm_pizzicato_strings`, `gm_tremolo_strings`, `gm_string_ensemble_1`, `gm_string_ensemble_2`, `gm_synth_strings_1`, `gm_synth_strings_2`, `gm_choir_aahs`, `gm_voice_oohs`, `gm_synth_choir`, `gm_orchestra_hit`
+- **Brass & Woodwinds:** `gm_trumpet`, `gm_muted_trumpet`, `gm_trombone`, `gm_tuba`, `gm_french_horn`, `gm_brass_section`, `gm_synth_brass_1`, `gm_synth_brass_2`, `gm_soprano_sax`, `gm_alto_sax`, `gm_tenor_sax`, `gm_baritone_sax`, `gm_oboe`, `gm_english_horn`, `gm_bassoon`, `gm_clarinet`, `gm_piccolo`, `gm_flute`, `gm_recorder`, `gm_pan_flute`, `gm_blown_bottle`, `gm_shakuhachi`, `gm_whistle`, `gm_ocarina`, `gm_bagpipe`, `gm_shanai`
+- **Synth Leads & Pads:** `gm_lead_1_square`, `gm_lead_2_sawtooth`, `gm_lead_3_calliope`, `gm_lead_4_chiff`, `gm_lead_5_charang`, `gm_lead_6_voice`, `gm_lead_7_fifths`, `gm_lead_8_bass_lead`, `gm_pad_new_age`, `gm_pad_warm`, `gm_pad_poly`, `gm_pad_choir`, `gm_pad_bowed`, `gm_pad_metallic`, `gm_pad_halo`, `gm_pad_sweep`
+- **Mallets & Tuned Percussion:** `gm_glockenspiel`, `gm_music_box`, `gm_vibraphone`, `gm_marimba`, `gm_xylophone`, `gm_tubular_bells`, `gm_kalimba`, `gm_steel_drums`, `gm_tinkle_bell`, `gm_agogo`, `gm_woodblock`, `gm_timpani`, `gm_taiko_drum`, `gm_melodic_tom`, `gm_synth_drum`, `gm_reverse_cymbal`
+- **Atmospheric FX & Textures:** `gm_fx_rain`, `gm_fx_soundtrack`, `gm_fx_crystal`, `gm_fx_atmosphere`, `gm_fx_brightness`, `gm_fx_goblins`, `gm_fx_echoes`, `gm_fx_sci_fi`, `gm_breath_noise`, `gm_seashore`, `gm_bird_tweet`, `gm_telephone`, `gm_helicopter`, `gm_applause`, `gm_gunshot`

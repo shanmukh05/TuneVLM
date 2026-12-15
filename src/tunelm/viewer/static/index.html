@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TuneLM V2 · Multimodal Dataset QA Studio</title>
+  <link rel="stylesheet" href="/static/studio.css" />
+</head>
+<body>
+  <div id="app" class="studio-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">♪</div>
+        <div>
+          <h1>TuneLM V2 <span class="badge-v2">QA STUDIO</span></h1>
+          <div id="data-root-label" class="subtitle">Loading dataset root…</div>
+        </div>
+      </div>
+
+      <nav id="stage-tabs" class="stage-tabs" aria-label="Pipeline stages"></nav>
+
+      <div class="topbar-actions">
+        <div class="cost-pill" title="Tracked from cost_ledger.jsonl">
+          <span class="pill-label">SPEND</span>
+          <strong id="global-cost">$0.00</strong>
+          <span id="global-cache" class="cache-tag">cache —</span>
+        </div>
+        <button id="toggle-analytics" class="btn btn-ghost" type="button">📊 Analytics</button>
+        <button id="show-shortcuts" class="btn btn-ghost" type="button" title="Keyboard shortcuts (?)">⌨ Keys</button>
+      </div>
+    </header>
+
+    <!-- Collapsible Interactive Stage Analytics Dashboard -->
+    <section id="analytics-panel" class="analytics-drawer" hidden>
+      <div class="analytics-header">
+        <div>
+          <h2 id="analytics-title">Stage Analytics</h2>
+          <p class="muted">Click any histogram bar to filter samples by range.</p>
+        </div>
+        <button id="clear-chart-filters" class="btn btn-sm btn-ghost" type="button">Clear chart filters</button>
+      </div>
+      <div id="analytics-grid" class="analytics-grid"></div>
+    </section>
+
+    <!-- Main Split Workspace -->
+    <div class="workspace">
+      <!-- Left Sidebar: Filters + Sample List -->
+      <aside class="sidebar">
+        <div class="filter-box">
+          <input id="search-input" type="search" placeholder="Search ID, genre, source, emotion, brief…" />
+          <div class="filter-row">
+            <select id="filter-status">
+              <option value="">All Status</option>
+              <option value="prepared">Phase A · Prepared</option>
+              <option value="accepted">Accepted</option>
+              <option value="accepted_floor">Accepted (Floor)</option>
+              <option value="refining">Refining</option>
+              <option value="rejected">Rejected</option>
+            </select>
+            <select id="filter-qa">
+              <option value="">All QA</option>
+              <option value="unreviewed">Unreviewed</option>
+              <option value="approved">Approved</option>
+              <option value="flagged">Flagged</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </div>
+          <div class="filter-row">
+            <select id="filter-source"><option value="">All Sources</option></select>
+            <select id="sort-select">
+              <option value="id_asc">Sort: ID (A→Z)</option>
+              <option value="score_asc">Sort: Lowest Fidelity</option>
+              <option value="score_desc">Sort: Highest Fidelity</option>
+              <option value="rounds_desc">Sort: Most Refinements</option>
+              <option value="cost_desc">Sort: Highest Cost</option>
+              <option value="dur_desc">Sort: Longest (s)</option>
+              <option value="dur_asc">Sort: Shortest (s)</option>
+              <option value="random">Sort: Random Shuffle</option>
+            </select>
+          </div>
+          <div class="list-meta">
+            <span id="list-count">0 samples</span>
+            <div class="pager">
+              <button id="prev-page" class="btn btn-xs" type="button">‹</button>
+              <span id="page-indicator">1/1</span>
+              <button id="next-page" class="btn btn-xs" type="button">›</button>
+            </div>
+          </div>
+        </div>
+        <div id="sample-list" class="sample-list" role="listbox"></div>
+      </aside>
+
+      <!-- Right Main Inspector -->
+      <main id="inspector" class="inspector">
+        <div id="empty-state" class="empty-state">
+          <div class="empty-icon">🎛️</div>
+          <h2>Select a sample to inspect</h2>
+          <p>Works seamlessly for both <strong>Phase A</strong> (smart-sliced audio, realistic images, VLM briefs, T2M clips, VidMuse 1 FPS filmstrips + scene cuts) and <strong>Phase B</strong> (Gemini 4 Strudel code, A/B waveform compare, refinement diffs, and USD cost breakdown).</p>
+        </div>
+
+        <div id="sample-view" class="sample-view" hidden>
+          <!-- Sample Header + Sticky QA Bar -->
+          <div class="sample-header">
+            <div class="sample-title-block">
+              <div class="title-line">
+                <h2 id="detail-id">—</h2>
+                <span id="detail-phase-badge" class="pill">—</span>
+                <span id="detail-status-badge" class="pill">—</span>
+                <span id="detail-source-badge" class="pill pill-muted">—</span>
+              </div>
+              <div id="detail-submeta" class="submeta"></div>
+            </div>
+
+            <div class="qa-bar">
+              <button class="qa-btn qa-approve" data-verdict="approved" type="button" title="Approve (Key: 1)">✓ Approve</button>
+              <button class="qa-btn qa-flag" data-verdict="flagged" type="button" title="Flag (Key: 2)">⚑ Flag</button>
+              <button class="qa-btn qa-reject" data-verdict="rejected" type="button" title="Reject (Key: 3)">✕ Reject</button>
+            </div>
+          </div>
+
+          <!-- Quick QA Tags & Notes -->
+          <div class="qa-details-strip">
+            <div id="qa-tag-pills" class="tag-pills"></div>
+            <input id="qa-notes" type="text" placeholder="Add quick QA note (auto-saves on Enter or blur)…" />
+          </div>
+
+          <!-- Synchronized Dual-Waveform A/B Audio Player -->
+          <section id="audio-studio-card" class="card studio-player-card" hidden>
+            <div class="card-head">
+              <h3>🎧 Synchronized Dual-Waveform A/B Audio Player</h3>
+              <div class="player-controls">
+                <button id="play-toggle" class="btn btn-primary btn-sm" type="button">▶ Play (Space)</button>
+                <div class="ab-switch" role="group" aria-label="A/B Source">
+                  <button id="btn-track-a" class="ab-btn active" type="button">A · Original</button>
+                  <button id="btn-track-b" class="ab-btn" type="button">B · Strudel WAV</button>
+                </div>
+                <button id="render-ondemand-btn" class="btn btn-sm btn-accent" type="button" hidden>⚡ Render Strudel WAV</button>
+                <button id="toggle-repl-btn" class="btn btn-sm btn-ghost" type="button" hidden>🎹 Live Strudel REPL</button>
+                <span id="playhead-readout" class="mono time-readout">00.0s / 30.0s</span>
+              </div>
+            </div>
+            <div class="waveform-stack">
+              <div class="wave-lane" data-lane="a">
+                <div class="lane-label"><span class="dot dot-cyan"></span> A · Original Reference Audio</div>
+                <canvas id="wave-a" height="68"></canvas>
+              </div>
+              <div id="wave-b-lane" class="wave-lane" data-lane="b">
+                <div class="lane-label"><span class="dot dot-emerald"></span> B · Rendered Strudel Audio <span id="render-status-msg" class="muted"></span></div>
+                <canvas id="wave-b" height="68"></canvas>
+              </div>
+            </div>
+            <div id="repl-drawer" class="repl-drawer" hidden>
+              <iframe id="repl-iframe" title="Live Strudel REPL" loading="lazy"></iframe>
+            </div>
+          </section>
+
+          <!-- Modality Showcase Grid (Image / Video Filmstrip / VLM Brief / Prompts / Edit Diff) -->
+          <section id="modality-section" class="modality-grid"></section>
+
+          <!-- Refinement Trajectory & Strudel Code Inspector (Phase B) -->
+          <section id="refinement-card" class="card" hidden>
+            <div class="card-head">
+              <h3>🔁 Refinement Trajectory & Strudel Inspector</h3>
+              <div id="round-tabs" class="round-tabs"></div>
+            </div>
+            <div id="round-metrics-grid" class="metrics-grid"></div>
+            <div class="code-thinking-split">
+              <div class="pane">
+                <div class="pane-head">
+                  <h4>Strudel Code</h4>
+                  <div class="pane-actions">
+                    <button id="toggle-diff-btn" class="btn btn-xs btn-ghost" type="button">Diff vs Prev</button>
+                    <button id="copy-code-btn" class="btn btn-xs btn-ghost" type="button">Copy</button>
+                  </div>
+                </div>
+                <pre id="strudel-code-view" class="code-block"></pre>
+                <div id="strudel-diff-view" class="diff-block" hidden></div>
+              </div>
+              <div class="pane">
+                <div class="pane-head">
+                  <h4>Student &lt;think&gt; Trace (Trained)</h4>
+                  <span id="guardrail-pill" class="pill">—</span>
+                </div>
+                <div id="thinking-view" class="thinking-box"></div>
+                <div id="audio-analysis-box" class="analysis-box" hidden>
+                  <h5>🎧 Teacher Audio Analysis (Stripped Before Training)</h5>
+                  <div id="audio-analysis-body" class="analysis-body"></div>
+                </div>
+                <div id="diagnostics-box" class="diagnostics-box" hidden>
+                  <h5>Automated Diff Diagnostics (Fed to Next Round)</h5>
+                  <pre id="diagnostics-text"></pre>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Complete Provenance, Prep Metrics & Cost Breakdown -->
+          <section class="card">
+            <div class="card-head">
+              <h3>📋 Complete Sample Metadata & Cost Breakdown</h3>
+              <button id="toggle-raw-json" class="btn btn-xs btn-ghost" type="button">{ } Raw JSON</button>
+            </div>
+            <div id="metadata-grid" class="metadata-grid"></div>
+            <pre id="raw-json-view" class="code-block raw-json" hidden></pre>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Modal -->
+  <dialog id="shortcuts-dialog" class="shortcuts-dialog">
+    <h3>Keyboard Shortcuts</h3>
+    <ul>
+      <li><kbd>j</kbd> / <kbd>k</kbd> — Next / previous sample</li>
+      <li><kbd>Space</kbd> — Play / pause synchronized audio</li>
+      <li><kbd>a</kbd> / <kbd>b</kbd> — Instant live switch Original (A) vs. Strudel (B)</li>
+      <li><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> — QA Approve / Flag / Reject</li>
+      <li><kbd>?</kbd> — Toggle this shortcuts guide</li>
+    </ul>
+    <button id="close-shortcuts" class="btn btn-sm btn-primary" type="button">Close</button>
+  </dialog>
+
+  <script src="/static/studio.js" type="module"></script>
+</body>
+</html>

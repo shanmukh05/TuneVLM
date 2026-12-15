@@ -1,0 +1,25 @@
+# Stage 07 — Student Packing, Split Isolation & Private Hugging Face Publishing
+stage_id: "07_pack_splits"
+description: "Strip all reference audio, honor QA reviews, enforce zero artist/seed leakage, pack Gemma 4 12B JSONLs + stratified frozen benchmark"
+
+packing:
+  stage1_sources: ["01_text_to_strudel", "02_strudel_edits"]
+  stage2_sources: ["03_image_to_strudel", "04_video_to_strudel"]
+  stage3_sources: ["06_rl_pool"]
+  stage1_replay_ratio_in_stage2: 0.40
+  frozen_eval_size:
+    smoke: 10
+    mvp: 100
+    full: 200
+  frozen_eval_mix:
+    text: 0.25      # 50 on full (stratified across all 6 Stage 1A sources)
+    edit: 0.15      # 30 on full (stratified across harvested repairs + AST edit categories)
+    image: 0.30     # 60 on full (stratified across all 6 Stage 2A image sources)
+    video: 0.30     # 60 on full (stratified across Pexels + VidMuse)
+  emit_benchmark_references: true   # Writes packed/eval_frozen_references.jsonl (eval-only, never used in training)
+  strip_reference_audio: true
+  honor_qa_reviews: true
+  drop_qa_verdicts: ["rejected"]
+  enforce_zero_audio_leak: true
+  enforce_disjoint_keys: ["artist_id", "seed_id"]
+  publish_to_hf: false   # Pass --publish on CLI to push versioned snapshot to private HF repo

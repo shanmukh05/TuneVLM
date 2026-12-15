@@ -1,6 +1,3 @@
-"""Grounded Strudel music generation with compositional memory.
+"""TuneLM V2 — Multimodal Strudel dataset pipeline and finetuning toolkit."""
 
-The CLI coordinates the corpus, verifier, and required SFT/GRPO training stages.
-"""
-
-__version__ = "0.2.0"
+__version__ = "2.0.0"
