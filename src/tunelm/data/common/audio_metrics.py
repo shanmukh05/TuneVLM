@@ -262,7 +262,12 @@ def score_and_gate_metrics(
         if metrics.bpm_error_pct is not None:
             bpm_score = max(0.0, 1.0 - metrics.bpm_error_pct / 20.0)
             terms.append((float(weights.get("bpm", 0.15)), bpm_score))
-            if metrics.bpm_error_pct > float(ver_cfg.get("max_bpm_error_pct", 5.0)):
+            # Avoid false hard-fails from librosa beat_track subharmonic traps (e.g. 84 vs 112 BPM 3:4 ratio)
+            # when rhythmic onset correlation & aligned chroma are clearly locked to the original audio.
+            groove_locked = (metrics.onset_env_corr or 0.0) >= 0.45 and (
+                metrics.chroma_cosine_aligned or metrics.chroma_cosine_mean or 0.0
+            ) >= 0.70
+            if metrics.bpm_error_pct > float(ver_cfg.get("max_bpm_error_pct", 5.0)) and not groove_locked:
                 failed.append(
                     f"BPM mismatch: ref={metrics.ref_bpm} vs rendered={metrics.rendered_bpm} ({metrics.bpm_error_pct:.1f}% off)"
                 )

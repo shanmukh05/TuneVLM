@@ -86,10 +86,12 @@ def estimate_stage_dry_run_cost(
     txt_tok = int(est["text_overhead_tokens"])
 
     if modality in {"text", "image", "video"}:
-        # Stage 1A, 2A, and 2B send audio-only (+ compact text metadata/cuts) to Gemini teacher
+        # Stage 1A, 2A, and 2B send audio-only (+ compact text metadata/cuts + ~36.5K cached strudel_llms.txt)
         uncached_r0 = audio_tok + txt_tok
     else:
-        uncached_r0 = txt_tok * 2
+        # Stage 1B edits are text-only (v1_code + v2_code + diff summary, NO strudel_llms.txt)
+        cached_tokens = 0
+        uncached_r0 = int(est.get("edit_input_tokens", 3200))
 
     def _out_tok_for(level: str) -> int:
         if modality == "edit":

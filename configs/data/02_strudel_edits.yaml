@@ -19,9 +19,11 @@ sample_prep:
     syntax_or_sound_bug: 0.20     # Introduce real JS/mini-notation or unknown sound error -> self-repair
 
 teacher_gen:
+  model: "gemini-3.8-flash"        # Text-only diff->prompt+thinking (no code gen, no strudel_llms.txt -> ~$2.50 Batch!)
   thinking_level: "low"
   refine_thinking_level: "low"
   task_prompt_file: "wf_1b_strudel_edits.md"
-  mini_batch_size: 100
+  mini_batch_size: 250
   max_refinement_loops: 0          # v2_code is already verified from Stage 1A; only prompt + thinking generated
+  max_output_tokens: 4096
   require_audiobox_improvement: true

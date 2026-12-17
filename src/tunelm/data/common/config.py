@@ -96,6 +96,7 @@ def load_stage_config(
         merged["paths"]["data_root"] = str(data_root)
     if model_override:
         merged["teacher"]["model"] = model_override
+        merged["teacher"]["_cli_model_override"] = True
     if execution_mode:
         merged["teacher"]["execution_mode"] = execution_mode
 

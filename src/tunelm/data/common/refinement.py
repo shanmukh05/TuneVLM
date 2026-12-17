@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,9 @@ from tunelm.data.common.schemas import (
     utc_now_iso,
 )
 from tunelm.strudel.renderer import render_strudel_wav
+
+
+_AUDIT_LOCK = threading.Lock()
 
 
 def _expand_minified_strudel(code: str) -> str:
@@ -163,6 +167,22 @@ def evaluate_and_record_attempt(
             cost_usd=cost_usd,
         )
         _attach_attempt(record, attempt, max_loops, ver_cfg)
+        if cost_usd > 0 or usage.total_tokens > 0:
+            append_cost_entries(
+                data_root / "cost_ledger.jsonl",
+                [
+                    CostLedgerEntry(
+                        stage_id=record.stage_id,
+                        mini_batch_id=mini_batch_id,
+                        sample_id=record.sample_id,
+                        round_idx=round_idx,
+                        model=model,
+                        execution_mode="batch" if execution_mode == "batch" else "realtime",
+                        usage=usage,
+                        cost_usd=cost_usd,
+                    )
+                ],
+            )
         return attempt
 
     # Extract Strudel code, thinking, prompts, complementary/director/blend text across schemas
@@ -197,6 +217,58 @@ def evaluate_and_record_attempt(
         complementary_text=str(comp_text) if comp_text else None,
         enforce_non_visual=enforce_non_visual,
     )
+
+    # Stage 1B edits pair already-verified Stage 1A v2_code with newly generated user_edit_request + thinking:
+    # skip redundant 30s WAV rendering and run fast AST/runtime verification + text guardrails instead.
+    if record.modality == "edit":
+        from tunelm.strudel.verifier import StrudelVerifier
+
+        ver = StrudelVerifier(timeout_sec=float(ver_cfg.get("verifier_timeout_sec", 12.0))).verify(
+            code, cycles=8
+        )
+        text_ok = bool(thinking) and bool(comp_text)
+        err_msg = None if (ver.valid and text_ok) else (ver.error or "Missing user_edit_request or thinking")
+        attempt = AttemptRecord(
+            round_idx=round_idx,
+            mini_batch_id=mini_batch_id,
+            model=model,
+            execution_mode="batch" if execution_mode == "batch" else "realtime",
+            thinking_level=thinking_level,
+            compile_valid=ver.valid and text_ok,
+            verify_stage=ver.stage if ver.valid else "verify",
+            verify_error=err_msg,
+            cpm=ver.cpm,
+            sounds=ver.sounds,
+            has_form_modifiers=ver.has_form_modifiers,
+            audio_analysis=None,
+            thinking=thinking,
+            strudel_code=code,
+            prompts=prompts,
+            complementary_text=str(comp_text).strip() if comp_text else None,
+            rendered_wav_path=None,
+            diff_metrics=None,
+            guardrails=guardrails,
+            diagnostic_feedback="" if (ver.valid and text_ok) else f"- {err_msg}",
+            usage=usage,
+            cost_usd=cost_usd,
+        )
+        _attach_attempt(record, attempt, max_loops, ver_cfg)
+        append_cost_entries(
+            data_root / "cost_ledger.jsonl",
+            [
+                CostLedgerEntry(
+                    stage_id=record.stage_id,
+                    mini_batch_id=mini_batch_id,
+                    sample_id=record.sample_id,
+                    round_idx=round_idx,
+                    model=model,
+                    execution_mode="batch" if execution_mode == "batch" else "realtime",
+                    usage=usage,
+                    cost_usd=cost_usd,
+                )
+            ],
+        )
+        return attempt
 
     # Render exact variable clip duration WAV to temporary scratch path
     scratch_wav = (
@@ -247,15 +319,20 @@ def evaluate_and_record_attempt(
         ) and round_idx < max_loops
         if needs_next_round:
             kept_wav_rel = str(render_res.wav_path.relative_to(data_root))
-        elif (not delete_wavs) or (audit_counter[0] < keep_audit_limit):
-            audit_dir = data_root / "stages" / record.stage_id / "audit_renders"
-            audit_dir.mkdir(parents=True, exist_ok=True)
-            final_audit = audit_dir / f"{record.sample_id}_r{round_idx}.wav"
-            shutil.move(str(render_res.wav_path), str(final_audit))
-            kept_wav_rel = str(final_audit.relative_to(data_root))
-            audit_counter[0] += 1
         else:
-            render_res.wav_path.unlink(missing_ok=True)
+            keep_audit = False
+            with _AUDIT_LOCK:
+                if (not delete_wavs) or (audit_counter[0] < keep_audit_limit):
+                    audit_counter[0] += 1
+                    keep_audit = True
+            if keep_audit:
+                audit_dir = data_root / "stages" / record.stage_id / "audit_renders"
+                audit_dir.mkdir(parents=True, exist_ok=True)
+                final_audit = audit_dir / f"{record.sample_id}_r{round_idx}.wav"
+                shutil.move(str(render_res.wav_path), str(final_audit))
+                kept_wav_rel = str(final_audit.relative_to(data_root))
+            else:
+                render_res.wav_path.unlink(missing_ok=True)
     else:
         scratch_wav.unlink(missing_ok=True)
 

@@ -146,13 +146,15 @@ def dry_run_stage_budget(cfg: dict[str, Any]) -> dict[str, Any]:
         modality = modality_map.get(cfg["stage_id"], "text")
 
     tcfg = cfg.get("teacher_gen", {})
+    cli_override = bool(cfg["teacher"].get("_cli_model_override", False))
+    stage_model = cfg["teacher"]["model"] if cli_override else (tcfg.get("model") or cfg["teacher"]["model"])
     base_thinking = cfg["teacher"].get("thinking_level", "medium")
     base_refine_thinking = cfg["teacher"].get("refine_thinking_level", "low")
     return estimate_stage_dry_run_cost(
         num_samples=n,
         modality=modality,
         avg_duration_sec=round(avg_dur, 1),
-        model=cfg["teacher"]["model"],
+        model=stage_model,
         enrich_model=tcfg.get("enrich_model", cfg["teacher"].get("enrich_model")),
         execution_mode=cfg["teacher"]["execution_mode"],
         thinking_level=tcfg.get("thinking_level", base_thinking),
@@ -189,9 +191,10 @@ def run_phase_b_generation(
     records = _bootstrap_candidates_from_manifest(cfg)
     batches = load_batch_state(sdir)
 
-    model = cfg["teacher"]["model"]
-    exec_mode = cfg["teacher"]["execution_mode"]
     tcfg = cfg["teacher_gen"]
+    cli_override = bool(cfg["teacher"].get("_cli_model_override", False))
+    model = cfg["teacher"]["model"] if cli_override else (tcfg.get("model") or cfg["teacher"]["model"])
+    exec_mode = cfg["teacher"]["execution_mode"]
     enrich_model = tcfg.get("enrich_model") or cfg["teacher"].get("enrich_model") or model
     mb_size = int(tcfg.get("mini_batch_size", cfg["teacher"]["mini_batch_size"]))
     max_concurrent = int(cfg["teacher"].get("max_concurrent_batches", 3))

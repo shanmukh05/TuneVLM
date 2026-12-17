@@ -49,7 +49,7 @@ def _sample_to_student_examples(
     packed_media: Path,
 ) -> list[StudentExample]:
     best = rec.best_attempt
-    if best is None or not best.compile_valid or not best.guardrails.passed:
+    if best is None or not best.compile_valid or not best.guardrails.passed or not best.thinking.strip():
         return []
 
     assistant_msg = {"role": "assistant", "thinking": best.thinking, "content": best.strudel_code}
@@ -76,6 +76,9 @@ def _sample_to_student_examples(
                 )
             )
     elif rec.modality == "edit":
+        initial_prompt = str(
+            rec.extra.get("initial_prompt") or "Compose a Strudel music script."
+        ).strip()
         v1_code = str(rec.extra.get("v1_code", ""))
         user_edit = best.complementary_text or "Improve the arrangement and fix any issues."
         examples.append(
@@ -91,6 +94,7 @@ def _sample_to_student_examples(
                 prompt_style=str(rec.extra.get("edit_category", "edit")),
                 duration_sec=rec.duration_sec,
                 messages=[
+                    {"role": "user", "content": initial_prompt},
                     {"role": "assistant", "content": v1_code},
                     {"role": "user", "content": user_edit},
                     assistant_msg,
