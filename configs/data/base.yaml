@@ -59,7 +59,7 @@ teacher:
   enrich_thinking_level: "low"   # Call-2 Verified Strudel -> <think> + prompts
   use_midi_guide: true           # Inject aligned Path B v2 MuScriptor MIDI duration+accent sheet into Call-1 when .mid exists
   execution_mode: "batch"        # "batch" (50% cheaper) or "realtime" (fast smoke tests)
-  mini_batch_size: 250           # Larger shards keep Gemini Batch implicit prefix cache warm (~94% hit)
+  mini_batch_size: 500           # Larger 500-track shards keep Gemini Batch implicit prefix cache warmer (~65-80% hit)
   max_concurrent_batches: 6
   poll_interval_sec: 60
   max_output_tokens: 32768       # Thinking tokens count toward this cap; 32K prevents truncation ($0 unused cost)

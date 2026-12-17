@@ -92,4 +92,4 @@ teacher_gen:
     very_specific_constraint: 0.15
     verbose_narrative: 0.15
   max_refinement_loops: 1
-  mini_batch_size: 250
+  mini_batch_size: 500

@@ -265,11 +265,17 @@ async function main() {
   await initWorklets(context, audio, onsets.length);
   await registerAssets(audio, onsets);
   globalThis.window = {};
+  const SCHEDULE_OFFSET_SEC = 0.02;
   for (const { value, begin, end } of onsets) {
     const sound = [value.bank, value.s ?? 'triangle'].filter(Boolean).join('_');
+    const tSec = begin / cps + SCHEDULE_OFFSET_SEC;
     try {
-      await audio.superdough(value, begin / cps, (end - begin) / cps, cps, begin);
+      await audio.superdough(value, tSec, (end - begin) / cps, cps, begin);
     } catch (error) {
+      if (String(error?.message || '').includes('no soundfont zone found')) {
+        // Out-of-range GM soundfont pitch (e.g. e2 on steel guitar): skip single note instead of failing whole track
+        continue;
+      }
       throw new Error(
         `At ${(begin / cps).toFixed(3)}s, ${sound} note ${value.note ?? '(none)'}: ${error.message}`
       );
