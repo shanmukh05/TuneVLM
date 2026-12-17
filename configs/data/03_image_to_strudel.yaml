@@ -90,7 +90,8 @@ sample_prep:
 # PHASE B: Gemini Teacher Distillation & Audio-Feedback Refinement
 # ==============================================================================
 teacher_gen:
-  thinking_level: "low"
+  model: "gemini-4-hydrogen"
+  thinking_level: "medium"
   refine_thinking_level: "low"
   task_prompt_file: "wf_b_image_to_strudel.md"
   refine_prompt_file: "wf_b_refine.md"
