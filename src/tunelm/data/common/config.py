@@ -182,8 +182,11 @@ def load_immutable_system_prefix(cfg: dict[str, Any]) -> str:
 
 
 def load_transcribe_system_prefix(cfg: dict[str, Any]) -> str:
-    """Build the focused Call-1 cache prefix: assets/strudel_llms.txt + prompts/system_transcribe_rules.md."""
-    docs_path = REPO_ROOT / cfg["paths"]["strudel_docs"]
+    """Build the focused Call-1 cache prefix: compacted strudel_llms_teacher.txt + prompts/system_transcribe_rules.md."""
+    rel_docs = cfg["paths"].get("strudel_teacher_docs") or cfg["paths"]["strudel_docs"]
+    docs_path = REPO_ROOT / rel_docs
+    if not docs_path.is_file():
+        docs_path = REPO_ROOT / cfg["paths"]["strudel_docs"]
     rules_path = REPO_ROOT / cfg["paths"]["prompts_dir"] / "system_transcribe_rules.md"
     docs_text = docs_path.read_text(encoding="utf-8").strip()
     if bool(cfg.get("teacher", {}).get("strip_non_audio_docs", True)):

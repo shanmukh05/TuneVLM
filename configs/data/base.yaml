@@ -9,6 +9,7 @@ paths:
   data_root: "datasets/v2"
   modal_data_root: "/vol/tunelm-v2-data"
   strudel_docs: "assets/strudel_llms.txt"
+  strudel_teacher_docs: "assets/strudel_llms_teacher.txt"
   sound_catalog: "configs/registry/sounds.yaml"
   prompts_dir: "prompts"
   pricing_config: "configs/data/pricing.yaml"
