@@ -334,28 +334,43 @@ def run_frozen_eval(
         for fut in as_completed(futs):
             scored.append(fut.result())
 
-    # 3. Optional GPU neural scoring (LAION-CLAP, EmbeddingGemma-2 visual-audio, Audiobox Aesthetics)
+    # 3. Optional GPU neural scoring (LAION-CLAP, EmbeddingGemma-2 multi-frame visual-audio, Audiobox Aesthetics)
     want_neural = (
         bool(ecfg.get("use_neural_scorers", True)) if use_neural_scorers is None else bool(use_neural_scorers)
     )
     if want_neural:
-        from tunelm.train.rewards import MultimodalRewardScorer
+        from tunelm.train.formatting import _subsample_indices
+        from tunelm.train.rewards import MultimodalRewardScorer, is_minimal_visual_prompt
 
-        neural = MultimodalRewardScorer(enable_neural=True)
+        # LLM was already freed above -> run neural scorers directly on GPU without CPU offload overhead
+        neural = MultimodalRewardScorer(enable_neural=True, offload_to_cpu=False, fail_fast=False)
         row_by_id = {str(g["row"]["example_id"]): g["row"] for g in generations}
-        for rec in scored:
-            if not rec["render_valid"] or not rec["wav_path"]:
-                continue
-            wav_p = Path(rec["wav_path"])
+        valid_recs = [rec for rec in scored if rec["render_valid"] and rec["wav_path"]]
+        batch_items: list[dict[str, Any]] = []
+        for rec in valid_recs:
             row = row_by_id[rec["example_id"]]
             user_prompt = str((row.get("messages") or [{}])[0].get("content") or "")
-            img_p = None
+            vpaths: list[Path] = []
             if row.get("images"):
-                img_p = resolve_media_path(row["images"][0], data_root=data_root, hf_dataset_repo=hf_repo)
+                ip = resolve_media_path(row["images"][0], data_root=data_root, hf_dataset_repo=hf_repo)
+                if ip is not None:
+                    vpaths.append(ip)
             elif row.get("video_frames"):
-                mid_f = row["video_frames"][len(row["video_frames"]) // 2]
-                img_p = resolve_media_path(mid_f, data_root=data_root, hf_dataset_repo=hf_repo)
-            ns = neural.score_neural(wav_p, prompt_text=user_prompt, image_path=img_p)
+                frames = [f for f in row["video_frames"] if f]
+                for fi in _subsample_indices(len(frames), 6):
+                    fp = resolve_media_path(frames[fi], data_root=data_root, hf_dataset_repo=hf_repo)
+                    if fp is not None:
+                        vpaths.append(fp)
+            batch_items.append(
+                {
+                    "wav_path": Path(rec["wav_path"]),
+                    "prompt_text": user_prompt,
+                    "visual_paths": vpaths,
+                    "skip_clap": rec["modality"] in ("image", "video") and is_minimal_visual_prompt(user_prompt),
+                }
+            )
+        neural_scores = neural.score_batch_neural(batch_items)
+        for rec, ns in zip(valid_recs, neural_scores):
             rec["metrics"].update(ns)
 
     if not keep_wavs:

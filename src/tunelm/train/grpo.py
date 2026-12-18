@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from tunelm.train.formatting import example_to_gemma4_messages, load_packed_jsonl
+from tunelm.train.formatting import _subsample_indices, example_to_gemma4_messages, load_packed_jsonl
 from tunelm.train.rewards import StrudelGRPORewardFunction
 from tunelm.train.sft import _ListDataset, merge_lora_adapter
 
@@ -20,6 +20,7 @@ def _prepare_grpo_rows(
     system_prompt: str,
     prefer_mp4: bool,
     max_video_frames: int,
+    video_reward_keyframes: int,
     hf_dataset_repo: str | None,
 ) -> list[dict[str, Any]]:
     """Build TRL GRPOTrainer rows carrying Gemma 4 multimodal `prompt` messages + reward metadata columns."""
@@ -37,12 +38,14 @@ def _prepare_grpo_rows(
         pstyle = str(r.get("prompt_style") or "rl_text")
         rl_mod = pstyle.replace("rl_", "", 1) if pstyle.startswith("rl_") else "text"
         user_txt = str((r.get("messages") or [{}])[0].get("content") or "")
-        image_rel = None
+        visual_rels: list[str] = []
         if r.get("images"):
-            image_rel = r["images"][0]
+            visual_rels = [str(p) for p in r["images"][:1] if p]
         elif r.get("video_frames"):
-            frames = r["video_frames"]
-            image_rel = frames[len(frames) // 2]
+            frames = [str(p) for p in r["video_frames"] if p]
+            if frames:
+                idxs = _subsample_indices(len(frames), max(1, video_reward_keyframes))
+                visual_rels = [frames[i] for i in idxs]
 
         out.append(
             {
@@ -51,7 +54,7 @@ def _prepare_grpo_rows(
                 "rl_modality": rl_mod,
                 "prompt_text": user_txt,
                 "duration_sec": float(r.get("duration_sec") or 20.0),
-                "image_rel": image_rel or "",
+                "visual_rels_json": json.dumps(visual_rels),
                 "scene_cuts_json": json.dumps(r.get("scene_cuts") or []),
             }
         )
@@ -101,6 +104,7 @@ def run_grpo_stage(
             system_prompt=cfg.get("system_prompt", ""),
             prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
             max_video_frames=int(vcfg.get("max_frames", 24)),
+            video_reward_keyframes=int(cfg["reward"].get("video_reward_keyframes", 6)),
             hf_dataset_repo=hf_repo,
         )
         return {
@@ -161,6 +165,7 @@ def run_grpo_stage(
         system_prompt=cfg.get("system_prompt", ""),
         prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
         max_video_frames=int(vcfg.get("max_frames", 24)),
+        video_reward_keyframes=int(cfg["reward"].get("video_reward_keyframes", 6)),
         hf_dataset_repo=hf_repo,
     )
     # Use map-style Python dataset to avoid PyArrow schema conflicts across mixed text/image/video prompts
@@ -199,6 +204,8 @@ def run_grpo_stage(
     grpo_args = GRPOConfig(**grpo_kwargs)
 
     reward_fn = StrudelGRPORewardFunction(cfg)
+    # Fail fast if any required neural reward scorer (CLAP, Audiobox, EmbeddingGemma-2) cannot load
+    reward_fn.warmup()
     trainer = GRPOTrainer(
         model=model,
         processing_class=processor,

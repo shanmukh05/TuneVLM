@@ -105,10 +105,16 @@ class EmbeddingGemma2Encoder:
         *,
         mode: str = "image",
         truncate_dim: int = 256,
+        device: str | None = None,
     ) -> None:
+        import torch
         from transformers import AutoModel, AutoProcessor
 
-        load_kwargs: dict[str, Any] = {"device_map": "auto"}
+        load_kwargs: dict[str, Any] = {}
+        if device is None:
+            load_kwargs["device_map"] = "auto"
+        else:
+            load_kwargs["dtype"] = torch.bfloat16 if device != "cpu" else torch.float32
         if mode in {"image", "video"}:
             load_kwargs["audio_config"] = None
         elif mode == "audio":
@@ -116,8 +122,11 @@ class EmbeddingGemma2Encoder:
         elif mode == "text":
             load_kwargs["vision_config"] = None
             load_kwargs["audio_config"] = None
+        # mode == "all" keeps both vision and audio towers for cross-modal visual<->audio similarity
 
         self.model = AutoModel.from_pretrained(model_id, **load_kwargs).eval()
+        if device is not None:
+            self.model = self.model.to(device)
         self.processor = AutoProcessor.from_pretrained(model_id)
         self.truncate_dim = truncate_dim
 
@@ -750,11 +759,16 @@ class NeuralAudioScorer:
     """Lazy-loading GPU scorer enriching AudioDiffMetrics with CLAP, MERT, and Audiobox Aesthetics."""
 
     def __init__(
-        self, *, enable_clap: bool = True, enable_mert: bool = True, enable_audiobox: bool = True
+        self,
+        *,
+        enable_clap: bool = True,
+        enable_mert: bool = True,
+        enable_audiobox: bool = True,
+        device: str | None = None,
     ) -> None:
         import torch
 
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.enable_clap = enable_clap
         self.enable_mert = enable_mert
         self.enable_audiobox = enable_audiobox

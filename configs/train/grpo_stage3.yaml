@@ -34,7 +34,9 @@ reward:
   min_rms_dbfs: -38.0
   max_peak_dbfs: -0.05
   max_silence_ratio: 0.30
-  use_neural_scorers: true             # LAION-CLAP + EmbeddingGemma-2 + Audiobox Aesthetics
+  use_neural_scorers: true             # LAION-CLAP + EmbeddingGemma-2 (mode="all") + Audiobox Aesthetics
+  offload_reward_models_to_cpu: true   # Keep reward encoders off GPU between steps to preserve H100 VRAM
+  video_reward_keyframes: 6            # Uniform keyframes scored via EmbeddingGemma-2 against rendered WAV
   overlong_soft_chars: 9000
   overlong_hard_chars: 14000
   weights:
@@ -43,11 +45,13 @@ reward:
       audiobox: 0.35
       form_structure: 0.15
     image:
-      visual_audio_sim: 0.45
-      clap_text: 0.25
+      visual_audio_sim: 0.40
+      clap_text: 0.20                  # Dynamically redistributed when prompt is minimal/generic
       audiobox: 0.30
+      form_structure: 0.10
     video:
-      visual_audio_sim: 0.35
+      visual_audio_sim: 0.30
       cut_sync: 0.20
-      clap_text: 0.20
+      clap_text: 0.15                  # Dynamically redistributed when prompt is minimal/generic
       audiobox: 0.25
+      form_structure: 0.10
