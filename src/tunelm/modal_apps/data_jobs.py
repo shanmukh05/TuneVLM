@@ -437,7 +437,7 @@ def backfill_videos(
     image=cpu_image,
     cpu=4,
     memory=8192,
-    timeout=3600,
+    timeout=3600 * 2,
     volumes=VOLUMES,
     env=COMMON_ENV,
     secrets=SECRETS,
@@ -453,6 +453,56 @@ def publish_packed_to_hf(
         repo_id=repo_id,
         commit_message=commit_message,
     )
+
+
+@app.function(
+    image=cpu_image,
+    cpu=8,
+    memory=16384,
+    timeout=3600 * 3,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_pack_and_publish(
+    tier: str = "full",
+    push_hf: bool = True,
+    repo_id: str = "code2music-omni",
+    commit_message: str = "Stage 07 packed Gemma 4 12B TuneLM V2 dataset",
+) -> dict:
+    """Run Stage 07 Gemma 4 12B student packing on Modal Volume and optionally publish to Private HF repo."""
+    from tunelm.data.common.config import load_stage_config
+    from tunelm.data.pack.pack_student import pack_student_dataset
+    from tunelm.data.pack.publish_hf import publish_to_huggingface
+
+    data_root = Path("/vol/tunelm-v2-data")
+    cfg = load_stage_config("07_pack_splits", tier=tier, data_root=data_root)
+    summary = pack_student_dataset(cfg)
+    data_vol.commit()
+    print("[modal-pack] Stage 07 pack summary:", summary, flush=True)
+
+    out: dict = {"pack_summary": summary}
+    if push_hf:
+        out["hf_publish"] = publish_to_huggingface(
+            data_root=data_root,
+            repo_id=repo_id,
+            commit_message=commit_message,
+        )
+        print("[modal-pack] HF publish result:", out["hf_publish"], flush=True)
+    return out
+
+
+@app.local_entrypoint()
+def pack_and_publish(
+    tier: str = "full",
+    push_hf: bool = True,
+    repo_id: str = "code2music-omni",
+) -> None:
+    """Pack Stage 07 Gemma 4 12B splits on Modal Volume and push to Private HF repo."""
+    import json
+
+    res = run_pack_and_publish.remote(tier=tier, push_hf=push_hf, repo_id=repo_id)
+    print(json.dumps(res, indent=2))
 
 
 @app.function(

@@ -184,19 +184,67 @@ def publish_to_huggingface(
     token: str | None = None,
 ) -> dict[str, Any]:
     """Push packed/ Gemma 4 splits + cost_ledger.jsonl + decoupled strudel/ metadata to Private HF repo."""
+    from huggingface_hub import CommitOperationAdd
+
     api, resolved = _ensure_repo(repo_id, private=private, token=token)
 
     packed_dir = data_root / "packed"
     if not packed_dir.is_dir():
         raise FileNotFoundError(f"Missing packed dataset directory: {packed_dir}. Run `tunelm data pack` first.")
 
-    api.upload_folder(
-        folder_path=str(packed_dir),
-        path_in_repo="packed",
-        repo_id=resolved,
-        repo_type="dataset",
-        commit_message=commit_message,
-    )
+    # 1. Push top-level packed JSONLs / manifests first in one commit
+    top_ops = [
+        CommitOperationAdd(
+            path_in_repo=f"packed/{p.relative_to(packed_dir).as_posix()}",
+            path_or_fileobj=str(p),
+        )
+        for p in sorted(packed_dir.iterdir())
+        if p.is_file()
+    ]
+    if top_ops:
+        print(f"[hf-push] packed: uploading {len(top_ops)} top-level split/manifest files...")
+        api.create_commit(
+            repo_id=resolved,
+            repo_type="dataset",
+            operations=top_ops,
+            commit_message=f"{commit_message} (packed JSONLs & manifests)",
+        )
+
+    # 2. Push packed/media/ in resumable 1,000-file chunked commits (avoids HF 10k-file commit limit)
+    packed_media = packed_dir / "media"
+    media_uploaded = 0
+    media_total = 0
+    if packed_media.is_dir():
+        all_media = sorted(p for p in packed_media.rglob("*") if p.is_file())
+        media_total = len(all_media)
+        existing = set(api.list_repo_files(repo_id=resolved, repo_type="dataset"))
+        pending = [
+            (p, f"packed/media/{p.relative_to(packed_media).as_posix()}")
+            for p in all_media
+            if f"packed/media/{p.relative_to(packed_media).as_posix()}" not in existing
+        ]
+        chunk_size = 1000
+        total_chunks = max(1, (len(pending) + chunk_size - 1) // chunk_size)
+        print(
+            f"[hf-push] packed/media: {len(pending)} pending files "
+            f"({media_total} total) -> {total_chunks} chunked commits..."
+        )
+        for ci in range(0, len(pending), chunk_size):
+            batch = pending[ci : ci + chunk_size]
+            part_idx = (ci // chunk_size) + 1
+            print(f"[hf-push] packed/media: uploading part {part_idx}/{total_chunks} ({len(batch)} files)...")
+            ops = [
+                CommitOperationAdd(path_in_repo=repo_rel, path_or_fileobj=str(fpath))
+                for fpath, repo_rel in batch
+            ]
+            api.create_commit(
+                repo_id=resolved,
+                repo_type="dataset",
+                operations=ops,
+                commit_message=f"{commit_message} (packed media part {part_idx}/{total_chunks}, {len(batch)} files)",
+            )
+            media_uploaded += len(batch)
+            print(f"[hf-push] packed/media: committed part {part_idx}/{total_chunks}!")
 
     ledger = data_root / "cost_ledger.jsonl"
     if ledger.is_file():
@@ -228,5 +276,7 @@ def publish_to_huggingface(
         "repo_id": resolved,
         "private": private,
         "uploaded_packed": True,
+        "packed_media_new": media_uploaded,
+        "packed_media_total": media_total,
         "uploaded_strudel": pushed_strudel,
     }
