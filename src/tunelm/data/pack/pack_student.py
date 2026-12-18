@@ -41,6 +41,13 @@ def _fast_is_file(path: Path) -> bool:
     return path.name in names
 
 
+def _to_canonical_repo_path(rel: str | None) -> str | None:
+    """Normalize local/Modal `stages/<stage_id>/...` paths to canonical HF `samples/<stage_id>/...`."""
+    if not rel:
+        return rel
+    return rel.replace("stages/", "samples/", 1) if rel.startswith("stages/") else rel
+
+
 def _copy_student_media(
     data_root: Path,
     packed_media_root: Path,
@@ -61,7 +68,9 @@ def _copy_student_media(
                 shutil.copy2(src, dst)
             out.append(f"media/{rel}")
         else:
-            out.append(rel)
+            canon = _to_canonical_repo_path(rel)
+            if canon:
+                out.append(canon)
     return out
 
 
@@ -325,9 +334,9 @@ def _build_benchmark_reference_row(
         "artist_id": rec.artist_id,
         "prompt_style": ex.prompt_style,
         "duration_sec": rec.duration_sec,
-        "reference_audio_path": rec.audio_path,
-        "image_path": rec.image_path,
-        "video_path": rec.video_path,
+        "reference_audio_path": _to_canonical_repo_path(rec.audio_path),
+        "image_path": _to_canonical_repo_path(rec.image_path),
+        "video_path": _to_canonical_repo_path(rec.video_path),
         "scene_cuts": [c.model_dump() for c in rec.scene_cuts],
         "v1_code": (rec.extra or {}).get("v1_code") if rec.modality == "edit" else None,
         "v1_error": (rec.extra or {}).get("v1_error") if rec.modality == "edit" else None,
