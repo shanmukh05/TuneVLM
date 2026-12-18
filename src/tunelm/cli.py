@@ -351,6 +351,150 @@ def _cmd_verify_strudel(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def _cmd_train_sft(args: argparse.Namespace) -> None:
+    _load_dotenv()
+    if args.modal and not args.dry_run:
+        import subprocess
+
+        cmd = [
+            "modal",
+            "run",
+            "src/tunelm/modal_apps/train_jobs.py::train_sft",
+            "--stage",
+            args.stage,
+        ]
+        if args.smoke_steps:
+            cmd.extend(["--smoke-steps", str(args.smoke_steps)])
+        if args.limit:
+            cmd.extend(["--limit", str(args.limit)])
+        if args.resume_adapter:
+            cmd.extend(["--resume-adapter", args.resume_adapter])
+        if args.model:
+            cmd.extend(["--base-model-id", args.model])
+        if args.push_to_hub:
+            cmd.extend(["--push-to-hub-repo", args.push_to_hub])
+        console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
+        raise SystemExit(subprocess.call(cmd))
+
+    from tunelm.train.config import load_train_config
+    from tunelm.train.sft import run_sft_stage
+
+    cfg = load_train_config(args.stage, data_root=args.data_root, base_model_id=args.model)
+    res = run_sft_stage(
+        cfg,
+        smoke_steps=args.smoke_steps,
+        limit=args.limit,
+        resume_adapter_override=args.resume_adapter,
+        dry_run=args.dry_run,
+        push_to_hub_repo=args.push_to_hub,
+    )
+    console.print_json(json.dumps(res, indent=2))
+
+
+def _cmd_train_merge(args: argparse.Namespace) -> None:
+    _load_dotenv()
+    if args.modal:
+        import subprocess
+
+        cmd = [
+            "modal",
+            "run",
+            "src/tunelm/modal_apps/train_jobs.py::merge_adapter",
+            "--adapter-subdir",
+            args.adapter,
+            "--merged-output-subdir",
+            args.out,
+            "--base-model-id",
+            args.model,
+        ]
+        console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
+        raise SystemExit(subprocess.call(cmd))
+
+    from tunelm.train.sft import merge_lora_adapter
+
+    out = merge_lora_adapter(
+        base_model_id=args.model,
+        adapter_dir=Path(args.adapter),
+        merged_output_dir=Path(args.out),
+    )
+    console.print_json(json.dumps({"merged_model_dir": str(out)}, indent=2))
+
+
+def _cmd_train_grpo(args: argparse.Namespace) -> None:
+    _load_dotenv()
+    if args.modal and not args.dry_run:
+        import subprocess
+
+        cmd = ["modal", "run", "src/tunelm/modal_apps/train_jobs.py::train_grpo"]
+        if args.smoke_steps:
+            cmd.extend(["--smoke-steps", str(args.smoke_steps)])
+        if args.limit:
+            cmd.extend(["--limit", str(args.limit)])
+        if args.merged_sft_model:
+            cmd.extend(["--merged-sft-model", args.merged_sft_model])
+        if args.push_to_hub:
+            cmd.extend(["--push-to-hub-repo", args.push_to_hub])
+        console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
+        raise SystemExit(subprocess.call(cmd))
+
+    from tunelm.train.config import load_train_config
+    from tunelm.train.grpo import run_grpo_stage
+
+    cfg = load_train_config("grpo_stage3", data_root=args.data_root)
+    res = run_grpo_stage(
+        cfg,
+        smoke_steps=args.smoke_steps,
+        limit=args.limit,
+        merged_sft_model_override=args.merged_sft_model,
+        dry_run=args.dry_run,
+        push_to_hub_repo=args.push_to_hub,
+    )
+    console.print_json(json.dumps(res, indent=2))
+
+
+def _cmd_eval_frozen(args: argparse.Namespace) -> None:
+    _load_dotenv()
+    if args.modal and not args.dry_run:
+        import subprocess
+
+        cmd = [
+            "modal",
+            "run",
+            "src/tunelm/modal_apps/train_jobs.py::eval_frozen",
+            "--run-name",
+            args.run_name,
+            "--modalities",
+            args.modalities,
+        ]
+        if args.model:
+            cmd.extend(["--model-path", args.model])
+        if args.adapter:
+            cmd.extend(["--adapter-path", args.adapter])
+        if args.limit:
+            cmd.extend(["--limit", str(args.limit)])
+        if args.no_neural_scorers:
+            cmd.append("--no-neural-scorers")
+        console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
+        raise SystemExit(subprocess.call(cmd))
+
+    from tunelm.eval.frozen_eval import run_frozen_eval
+    from tunelm.train.config import load_train_config
+
+    cfg = load_train_config("eval_frozen", data_root=args.data_root)
+    mods = [m.strip() for m in args.modalities.split(",") if m.strip()]
+    res = run_frozen_eval(
+        cfg,
+        run_name=args.run_name,
+        model_path=args.model,
+        adapter_path=args.adapter,
+        modalities=mods,
+        limit=args.limit,
+        use_neural_scorers=not args.no_neural_scorers,
+        dry_run=args.dry_run,
+    )
+    console.print_json(json.dumps(res, indent=2))
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="tunelm", description="TuneLM V2 Multimodal Dataset & Strudel CLI"
@@ -535,6 +679,54 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", default="/tmp/tunelm_smoke.wav")
     sp.add_argument("--seconds", type=float, default=24.0)
     sp.set_defaults(func=_cmd_verify_strudel)
+
+    # train (Gemma 4 12B SFT Stage 1 & 2, Merge, Stage 3 GRPO)
+    train_p = sub.add_parser("train", help="Gemma 4 12B post-training commands (Stage 1/2 SFT, Merge, Stage 3 GRPO)")
+    tsub = train_p.add_subparsers(dest="train_cmd", required=True)
+
+    tsft = tsub.add_parser("sft", help="Run Stage 1 (Text+Edit) or Stage 2 (Multimodal) Gemma 4 12B SFT")
+    tsft.add_argument("--stage", required=True, choices=["stage1", "stage2", "sft_stage1", "sft_stage2"])
+    tsft.add_argument("--data-root", type=Path, default=None)
+    tsft.add_argument("--model", default=None, help="Override base model ID (default: google/gemma-4-12B-it)")
+    tsft.add_argument("--resume-adapter", default=None, help="Adapter path/subdir to resume from")
+    tsft.add_argument("--smoke-steps", type=int, default=None, help="Cap steps for a quick smoke check (e.g. 50)")
+    tsft.add_argument("--limit", type=int, default=None)
+    tsft.add_argument("--push-to-hub", default=None, help="Optional private HF model repo ID")
+    tsft.add_argument("--modal", action="store_true", help="Launch on Modal H100 GPU")
+    tsft.add_argument("--dry-run", action="store_true", help="Validate packed dataset & Gemma 4 formatting without GPU")
+    tsft.set_defaults(func=_cmd_train_sft)
+
+    tmrg = tsub.add_parser("merge", help="Merge a LoRA adapter into a standalone bfloat16 Gemma 4 checkpoint")
+    tmrg.add_argument("--adapter", required=True, help="Adapter directory or checkpoints subdir")
+    tmrg.add_argument("--out", required=True, help="Merged model output directory or checkpoints subdir")
+    tmrg.add_argument("--model", default="google/gemma-4-12B-it")
+    tmrg.add_argument("--modal", action="store_true")
+    tmrg.set_defaults(func=_cmd_train_merge)
+
+    tgrpo = tsub.add_parser("grpo", help="Run Stage 3 Audio-Reward GRPO on unlabeled 3A RL pool")
+    tgrpo.add_argument("--data-root", type=Path, default=None)
+    tgrpo.add_argument("--merged-sft-model", default=None, help="Merged Stage 2 SFT checkpoint path")
+    tgrpo.add_argument("--smoke-steps", type=int, default=None)
+    tgrpo.add_argument("--limit", type=int, default=None)
+    tgrpo.add_argument("--push-to-hub", default=None)
+    tgrpo.add_argument("--modal", action="store_true", help="Launch on Modal H100 GPU")
+    tgrpo.add_argument("--dry-run", action="store_true")
+    tgrpo.set_defaults(func=_cmd_train_grpo)
+
+    # eval (200-sample Frozen Benchmark)
+    eval_p = sub.add_parser("eval", help="Frozen 200-sample multimodal benchmark evaluation")
+    esub = eval_p.add_subparsers(dest="eval_cmd", required=True)
+    ef = esub.add_parser("frozen", help="Evaluate base or finetuned Gemma 4 12B on packed/eval_frozen.jsonl")
+    ef.add_argument("--run-name", required=True, help="Output name (e.g. base_gemma4_12b_it, sft_stage1, sft_stage2)")
+    ef.add_argument("--data-root", type=Path, default=None)
+    ef.add_argument("--model", default=None, help="Base or merged model path (default: google/gemma-4-12B-it)")
+    ef.add_argument("--adapter", default=None, help="Optional LoRA adapter path/subdir")
+    ef.add_argument("--modalities", default="text,edit,image,video")
+    ef.add_argument("--limit", type=int, default=None)
+    ef.add_argument("--no-neural-scorers", action="store_true")
+    ef.add_argument("--modal", action="store_true", help="Launch on Modal A100-80GB GPU")
+    ef.add_argument("--dry-run", action="store_true")
+    ef.set_defaults(func=_cmd_eval_frozen)
 
     return p
 

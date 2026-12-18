@@ -1,0 +1,29 @@
+# Stage 1 SFT — Text-to-Strudel (1A) + Multi-Turn Strudel Edits (1B)
+stage_name: "sft_stage1"
+dataset_file: "packed/train_sft_stage1.jsonl"
+eval_file: "packed/eval_frozen.jsonl"
+eval_modalities: ["text", "edit"]
+
+training:
+  num_train_epochs: 2.0
+  max_steps: -1                        # Set e.g. 50 via --smoke-steps for a quick sanity check
+  per_device_train_batch_size: 2
+  gradient_accumulation_steps: 16      # Effective batch size = 32
+  learning_rate: 2.0e-4
+  lr_scheduler_type: "cosine"
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  max_seq_length: 4096
+  bf16: true
+  optim: "adamw_torch_fused"
+  logging_steps: 10
+  save_strategy: "steps"
+  save_steps: 100
+  save_total_limit: 3
+  dataloader_num_workers: 4
+  seed: 2026
+  mask_prompt_and_earlier_turns: true  # Strictly train on final assistant <thought> + Strudel JS (never buggy v1_code)
+  resume_adapter_path: null
+  merge_on_complete: false
+  output_subdir: "gemma4_12b_stage1_sft"

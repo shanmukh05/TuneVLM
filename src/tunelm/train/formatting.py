@@ -1,0 +1,408 @@
+"""Single-source-of-truth Gemma 4 12B message formatting, media resolution, output parsing, and collator."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+_MEDIA_TAG_PREFIX_RE = re.compile(r"^\s*(?:<image>|<video>)\s*\n?", re.IGNORECASE)
+_GEMMA4_THOUGHT_RE = re.compile(r"<\|channel>thought\s*\n?(.*?)<channel\|>(.*)", re.DOTALL)
+_XML_THINK_RE = re.compile(r"<think>\s*(.*?)\s*</think>(.*)", re.DOTALL | re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"^```(?:javascript|js|strudel)?\s*\n(.*?)\n?```\s*$", re.DOTALL | re.IGNORECASE)
+_TRAILING_SPECIAL_RE = re.compile(r"(?:<turn\|>|<eos>|<\|endoftext\|>|\s)+$")
+
+
+def resolve_media_path(
+    rel_path: str | None,
+    *,
+    data_root: Path,
+    hf_dataset_repo: str | None = None,
+) -> Path | None:
+    """Resolve canonical `samples/<stage_id>/media/...` paths on HF checkouts, Modal Volumes, or lazy HF cache."""
+    if not rel_path:
+        return None
+    p = Path(rel_path)
+    if p.is_absolute() and p.is_file():
+        return p
+
+    # 1. Exact relative path (HF snapshot checkout: data_root/samples/...)
+    direct = data_root / rel_path
+    if direct.is_file():
+        return direct
+
+    # 2. Modal Volume layout (data_root/stages/...)
+    if rel_path.startswith("samples/"):
+        alt = data_root / rel_path.replace("samples/", "stages/", 1)
+        if alt.is_file():
+            return alt
+    elif rel_path.startswith("stages/"):
+        alt = data_root / rel_path.replace("stages/", "samples/", 1)
+        if alt.is_file():
+            return alt
+
+    # 3. Optional lazy HuggingFace Hub fallback
+    if hf_dataset_repo:
+        from huggingface_hub import hf_hub_download
+
+        hf_rel = rel_path.replace("stages/", "samples/", 1) if rel_path.startswith("stages/") else rel_path
+        downloaded = hf_hub_download(
+            repo_id=hf_dataset_repo,
+            repo_type="dataset",
+            filename=hf_rel,
+            token=os.environ.get("HF_TOKEN"),
+        )
+        return Path(downloaded)
+
+    return None
+
+
+def _subsample_indices(n: int, max_items: int) -> list[int]:
+    if n <= max_items:
+        return list(range(n))
+    if max_items <= 1:
+        return [0]
+    return [round(i * (n - 1) / (max_items - 1)) for i in range(max_items)]
+
+
+def _load_pil_frames(frame_paths: list[Path], max_frames: int) -> list[Any]:
+    from PIL import Image
+
+    idxs = _subsample_indices(len(frame_paths), max_frames)
+    frames = []
+    for idx in idxs:
+        with Image.open(frame_paths[idx]) as im:
+            frames.append(im.convert("RGB"))
+    return frames
+
+
+def load_packed_jsonl(
+    jsonl_path: Path,
+    *,
+    modalities: list[str] | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Read a packed StudentExample JSONL split with optional modality filtering and row cap."""
+    rows: list[dict[str, Any]] = []
+    allowed = set(modalities) if modalities else None
+    with jsonl_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            if allowed is not None and row.get("modality") not in allowed:
+                continue
+            rows.append(row)
+            if limit is not None and len(rows) >= limit:
+                break
+    return rows
+
+
+def example_to_gemma4_messages(
+    row: dict[str, Any],
+    *,
+    data_root: Path,
+    system_prompt: str = "",
+    prefer_mp4: bool = True,
+    max_video_frames: int = 24,
+    include_target_assistant: bool = True,
+    hf_dataset_repo: str | None = None,
+    load_images_as_pil: bool = False,
+) -> list[dict[str, Any]]:
+    """Convert a packed StudentExample row into official `google/gemma-4-12B-it` chat_template messages.
+
+    Key invariants:
+    - Maps assistant `thinking` -> `reasoning_content` (exact key read by Gemma 4 `chat_template.jinja`).
+    - Strips literal `<image>` / `<video>` text prefixes and injects structured multimodal content parts first.
+    - Prefers native cropped silent `.mp4` via `{"type": "video", "video": str(mp4_path)}`, falling back
+      to uniformly sampled 1 FPS PIL frames if `.mp4` is unavailable.
+    - When `include_target_assistant=False`, strips ONLY the final assistant turn (preserving Turn 1+2
+      context for Stage 1B 4-turn edits).
+    """
+    raw_msgs = list(row.get("messages") or [])
+    if not raw_msgs:
+        raise ValueError(f"Row {row.get('example_id')} has empty messages")
+
+    if not include_target_assistant and raw_msgs[-1].get("role") == "assistant":
+        raw_msgs = raw_msgs[:-1]
+
+    out: list[dict[str, Any]] = []
+    if system_prompt.strip():
+        out.append({"role": "system", "content": system_prompt.strip()})
+
+    # Resolve any visual media attached to this example (always attached to the first user message)
+    media_parts: list[dict[str, Any]] = []
+    raw_images = [p for p in (row.get("images") or []) if p]
+    raw_video = row.get("video_path")
+    raw_frames = [p for p in (row.get("video_frames") or []) if p]
+
+    if raw_images:
+        for img_rel in raw_images:
+            resolved = resolve_media_path(img_rel, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
+            if resolved is None:
+                raise FileNotFoundError(
+                    f"Missing image '{img_rel}' for example {row.get('example_id')} under {data_root}"
+                )
+            if load_images_as_pil:
+                from PIL import Image
+
+                with Image.open(resolved) as im:
+                    media_parts.append({"type": "image", "image": im.convert("RGB")})
+            else:
+                media_parts.append({"type": "image", "image": str(resolved)})
+    elif raw_video or raw_frames:
+        mp4_resolved = (
+            resolve_media_path(raw_video, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
+            if (prefer_mp4 and raw_video)
+            else None
+        )
+        if mp4_resolved is not None:
+            media_parts.append({"type": "video", "video": str(mp4_resolved)})
+        elif raw_frames:
+            resolved_frames: list[Path] = []
+            for f_rel in raw_frames:
+                fp = resolve_media_path(f_rel, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
+                if fp is not None:
+                    resolved_frames.append(fp)
+            if not resolved_frames:
+                raise FileNotFoundError(
+                    f"Missing video '{raw_video}' and frames for example {row.get('example_id')} under {data_root}"
+                )
+            media_parts.append(
+                {"type": "video", "video": _load_pil_frames(resolved_frames, max_video_frames)}
+            )
+        else:
+            raise FileNotFoundError(
+                f"Missing video '{raw_video}' for example {row.get('example_id')} under {data_root}"
+            )
+
+    attached_media = False
+    for msg in raw_msgs:
+        role = msg["role"]
+        text = str(msg.get("content") or "")
+        if role == "user":
+            if not attached_media and media_parts:
+                clean_text = _MEDIA_TAG_PREFIX_RE.sub("", text).strip()
+                out.append(
+                    {
+                        "role": "user",
+                        "content": [*media_parts, {"type": "text", "text": clean_text}],
+                    }
+                )
+                attached_media = True
+            else:
+                out.append({"role": "user", "content": text.strip()})
+        elif role == "assistant":
+            entry: dict[str, Any] = {"role": "assistant", "content": text}
+            thinking = str(msg.get("thinking") or msg.get("reasoning_content") or "").strip()
+            if thinking:
+                # Exact field name read by google/gemma-4-12B-it chat_template.jinja
+                entry["reasoning_content"] = thinking
+            out.append(entry)
+        else:
+            out.append({"role": role, "content": text})
+
+    return out
+
+
+def parse_gemma4_output(raw_text: str) -> tuple[str, str]:
+    """Extract `(thinking, strudel_code)` from raw Gemma 4 decoded generation text."""
+    text = _TRAILING_SPECIAL_RE.sub("", raw_text or "").strip()
+
+    thinking = ""
+    body = text
+
+    m = _GEMMA4_THOUGHT_RE.search(text)
+    if m:
+        thinking = m.group(1).strip()
+        body = m.group(2).strip()
+    else:
+        m_xml = _XML_THINK_RE.search(text)
+        if m_xml:
+            thinking = m_xml.group(1).strip()
+            body = m_xml.group(2).strip()
+        elif "<|channel>thought" in text and "<channel|>" not in text:
+            # Truncated inside thinking block -> no complete Strudel code emitted
+            thinking = text.split("<|channel>thought", 1)[1].strip()
+            body = ""
+
+    body = _TRAILING_SPECIAL_RE.sub("", body).strip()
+    m_fence = _CODE_FENCE_RE.match(body)
+    if m_fence:
+        body = m_fence.group(1).strip()
+    elif "```" in body:
+        # Extract largest fenced block if assistant added brief prose around code
+        blocks = re.findall(r"```(?:javascript|js|strudel)?\s*\n(.*?)\n?```", body, re.DOTALL | re.IGNORECASE)
+        if blocks:
+            body = max(blocks, key=len).strip()
+
+    return thinking, body
+
+
+def _find_last_subsequence(seq: list[int], subseq: list[int]) -> int | None:
+    if not subseq or len(subseq) > len(seq):
+        return None
+    n, m = len(seq), len(subseq)
+    for i in range(n - m, -1, -1):
+        if seq[i : i + m] == subseq:
+            return i
+    return None
+
+
+class Gemma4MultimodalCollator:
+    """Data collator for Gemma 4 12B SFT supporting Text, 4-turn Edits, Image, and Video with strict loss masking.
+
+    Computes cross-entropy loss ONLY on the final assistant turn (`<|channel>thought...<channel|><code><turn|>`),
+    strictly masking system prompt, user prompts, visual tokens, padding, and earlier turns (including
+    unrefined/buggy Stage 1B `v1_code`).
+    """
+
+    def __init__(
+        self,
+        processor: Any,
+        *,
+        data_root: Path,
+        system_prompt: str,
+        max_seq_length: int = 4096,
+        prefer_mp4: bool = True,
+        max_video_frames: int = 24,
+        enable_thinking: bool = True,
+        mask_prompt_and_earlier_turns: bool = True,
+        hf_dataset_repo: str | None = None,
+    ) -> None:
+        self.processor = processor
+        self.tokenizer = getattr(processor, "tokenizer", processor)
+        self.data_root = Path(data_root)
+        self.system_prompt = system_prompt
+        self.max_seq_length = int(max_seq_length)
+        self.prefer_mp4 = bool(prefer_mp4)
+        self.max_video_frames = int(max_video_frames)
+        self.enable_thinking = bool(enable_thinking)
+        self.mask_prompt_and_earlier_turns = bool(mask_prompt_and_earlier_turns)
+        self.hf_dataset_repo = hf_dataset_repo
+
+        self.pad_token_id = int(self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else 0)
+        self._model_turn_marker = self.tokenizer.encode("<|turn>model\n", add_special_tokens=False)
+
+        # Gemma 4 special media token IDs (never supervise cross-entropy on visual/audio placeholders)
+        self.special_media_token_ids: set[int] = set()
+        for tok_str in ("<|image|>", "<|image>", "<image|>", "<|audio|>", "<|audio>", "<audio|>", "<|video|>"):
+            tid = self.tokenizer.convert_tokens_to_ids(tok_str)
+            if isinstance(tid, int) and tid >= 0 and tid != self.tokenizer.unk_token_id:
+                self.special_media_token_ids.add(tid)
+
+    def _encode_single(self, row: dict[str, Any]) -> dict[str, Any]:
+        import torch
+
+        messages = example_to_gemma4_messages(
+            row,
+            data_root=self.data_root,
+            system_prompt=self.system_prompt,
+            prefer_mp4=self.prefer_mp4,
+            max_video_frames=self.max_video_frames,
+            include_target_assistant=True,
+            hf_dataset_repo=self.hf_dataset_repo,
+        )
+
+        full = self.processor.apply_chat_template(
+            messages,
+            tokenize=True,
+            return_dict=True,
+            return_tensors="pt",
+            add_generation_prompt=False,
+            enable_thinking=self.enable_thinking,
+        )
+
+        input_ids: torch.Tensor = full["input_ids"][0]
+        attention_mask: torch.Tensor = full["attention_mask"][0]
+        if input_ids.shape[0] > self.max_seq_length:
+            input_ids = input_ids[: self.max_seq_length]
+            attention_mask = attention_mask[: self.max_seq_length]
+
+        labels = input_ids.clone()
+        if self.mask_prompt_and_earlier_turns:
+            prompt_len: int | None = None
+            if len(messages) >= 2 and messages[-1]["role"] == "assistant":
+                # Fast exact boundary detection: locate the final `<|turn>model\n` marker
+                idx = _find_last_subsequence(input_ids.tolist(), self._model_turn_marker)
+                if idx is not None:
+                    prompt_len = idx + len(self._model_turn_marker)
+            if prompt_len is None:
+                # Fallback: tokenize prompt prefix directly
+                prompt_only = self.processor.apply_chat_template(
+                    messages[:-1],
+                    tokenize=True,
+                    return_dict=True,
+                    return_tensors="pt",
+                    add_generation_prompt=True,
+                    enable_thinking=self.enable_thinking,
+                )
+                prompt_len = min(int(prompt_only["input_ids"].shape[-1]), int(labels.shape[0]))
+            labels[:prompt_len] = -100
+
+        # Mask padding and any multimodal placeholder tokens
+        labels[labels == self.pad_token_id] = -100
+        for mid in self.special_media_token_ids:
+            labels[labels == mid] = -100
+
+        item: dict[str, Any] = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "labels": labels,
+        }
+        # Preserve every multimodal tensor emitted by Gemma4Processor (pixel_values, image_grid_thw, etc.)
+        for k, v in full.items():
+            if k not in ("input_ids", "attention_mask"):
+                item[k] = v
+        return item
+
+    def __call__(self, features: list[dict[str, Any]]) -> dict[str, Any]:
+        import torch
+
+        encoded = [self._encode_single(row) for row in features]
+        max_len = max(int(e["input_ids"].shape[0]) for e in encoded)
+        bsz = len(encoded)
+
+        input_ids = torch.full((bsz, max_len), self.pad_token_id, dtype=torch.long)
+        attention_mask = torch.zeros((bsz, max_len), dtype=torch.long)
+        labels = torch.full((bsz, max_len), -100, dtype=torch.long)
+
+        for i, e in enumerate(encoded):
+            L = int(e["input_ids"].shape[0])
+            input_ids[i, :L] = e["input_ids"]
+            attention_mask[i, :L] = e["attention_mask"]
+            labels[i, :L] = e["labels"]
+
+        batch: dict[str, Any] = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "labels": labels,
+        }
+
+        # Concatenate auxiliary multimodal tensors across batch elements (e.g. pixel_values, mm_token_type_ids)
+        aux_keys: set[str] = set()
+        for e in encoded:
+            aux_keys.update(k for k in e if k not in ("input_ids", "attention_mask", "labels"))
+
+        for k in sorted(aux_keys):
+            vals = [e[k] for e in encoded if k in e and e[k] is not None]
+            if not vals:
+                continue
+            if all(isinstance(v, torch.Tensor) for v in vals):
+                if k == "token_type_ids" or k == "mm_token_type_ids":
+                    padded = torch.zeros((bsz, max_len), dtype=vals[0].dtype)
+                    for i, e in enumerate(encoded):
+                        if k in e and e[k] is not None:
+                            t = e[k][0] if e[k].ndim == 2 else e[k]
+                            L = min(int(t.shape[0]), max_len)
+                            padded[i, :L] = t[:L]
+                    batch[k] = padded
+                else:
+                    batch[k] = torch.cat(vals, dim=0)
+            else:
+                batch[k] = vals
+
+        return batch

@@ -1,0 +1,64 @@
+# TuneLM V2 — Shared Gemma 4 12B Post-Training & Eval Base Config
+version: "2.0"
+
+model:
+  base_model_id: "google/gemma-4-12B-it"
+  dtype: "bfloat16"
+  attn_implementation: "sdpa"          # Switch to "flash_attention_2" on H100 if flash-attn is installed
+  load_in_4bit: false                  # On Modal H100/A100-80GB bf16 LoRA is faster & higher quality; set true for 24-40GB GPUs
+  gradient_checkpointing: true
+  enable_thinking: true
+
+paths:
+  data_root: "datasets/v2"
+  modal_data_root: "/vol/tunelm-v2-data"
+  hf_dataset_repo: "tensorfiend/code2music-omni"
+  checkpoints_dir: "checkpoints/v2"
+  modal_checkpoints_dir: "/vol/tunelm-v2-data/checkpoints"
+  results_dir: "results/v2_eval"
+  modal_results_dir: "/vol/tunelm-v2-data/eval_results"
+  strudel_asset_cache: ".cache/strudel-assets"
+  modal_strudel_asset_cache: "/strudel-cache"
+
+modal:
+  app_name: "tunelm-v2-train"
+  data_volume: "tunelm-v2-data"
+  hf_cache_volume: "tunelm-v2-hf-cache"
+  strudel_cache_volume: "tunelm-v2-strudel-cache"
+  hf_secret: "huggingface-secret"
+  gpu_sft: "H100"
+  gpu_grpo: "H100"
+  gpu_eval: "A100-80GB"
+
+system_prompt: >-
+  You are TuneLM, an expert Strudel live-coding composer and audio programmer.
+  Given a text brief, edit request, image, or silent video clip (with optional scene-cut timestamps),
+  reason through tempo (`setcpm`), key/harmony, instrumentation, multi-bar `arrange()` form,
+  and visual/cut pacing in your thinking block, then output a complete, idiomatic, directly executable
+  Strudel JS script using valid built-in synths, drum banks, and General MIDI soundfonts.
+  Never reference external audio files or claim to hear audio. Output ONLY valid Strudel JS in your final answer.
+
+lora:
+  r: 32
+  lora_alpha: 64
+  lora_dropout: 0.05
+  bias: "none"
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+video:
+  prefer_mp4: true                     # Feed cropped silent H.264 .mp4 directly to Gemma4UnifiedVideoProcessor
+  max_frames: 24                       # 1 FPS over 20-40s clips (Gemma 4 default is 32; 24 balances VRAM & pacing)
+  fps: 1.0
+
+generation:
+  max_new_tokens: 4096
+  temperature: 1.0                     # Google Gemma 4 recommended sampling defaults
+  top_p: 0.95
+  top_k: 64

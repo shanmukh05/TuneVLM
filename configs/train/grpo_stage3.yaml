@@ -1,0 +1,53 @@
+# Stage 3 GRPO — Audio-Reward Multimodal Reinforcement Learning (Unlabeled 3A Pool)
+stage_name: "grpo_stage3"
+dataset_file: "packed/rl_pool_stage3.jsonl"
+eval_file: "packed/eval_frozen.jsonl"
+
+grpo:
+  # Always start GRPO from the merged Stage 2 SFT checkpoint and attach a fresh RL LoRA adapter
+  merged_sft_model_subdir: "gemma4_12b_stage2_multimodal/merged_model"
+  output_subdir: "gemma4_12b_stage3_grpo"
+  max_steps: 300
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 8
+  num_generations: 6                   # Group size G=6 (fits cleanly on 80GB H100 with multimodal context)
+  max_prompt_length: 2560
+  max_completion_length: 3072
+  learning_rate: 5.0e-6
+  lr_scheduler_type: "cosine"
+  warmup_ratio: 0.05
+  beta: 0.04                           # KL regularization against merged SFT reference policy
+  temperature: 1.0
+  top_p: 0.95
+  top_k: 64
+  bf16: true
+  logging_steps: 5
+  save_steps: 50
+  save_total_limit: 4
+  seed: 2026
+  merge_on_complete: true
+
+reward:
+  render_workers: 6                    # Parallel Node Superdough WAV workers
+  render_timeout_sec: 45.0
+  render_duration_sec: 20.0            # Fast 20s render covers intro + groove + >=1 scene cut during RL
+  min_rms_dbfs: -38.0
+  max_peak_dbfs: -0.05
+  max_silence_ratio: 0.30
+  use_neural_scorers: true             # LAION-CLAP + EmbeddingGemma-2 + Audiobox Aesthetics
+  overlong_soft_chars: 9000
+  overlong_hard_chars: 14000
+  weights:
+    text:
+      clap_text: 0.50
+      audiobox: 0.35
+      form_structure: 0.15
+    image:
+      visual_audio_sim: 0.45
+      clap_text: 0.25
+      audiobox: 0.30
+    video:
+      visual_audio_sim: 0.35
+      cut_sync: 0.20
+      clap_text: 0.20
+      audiobox: 0.25

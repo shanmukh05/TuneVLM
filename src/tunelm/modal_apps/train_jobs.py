@@ -1,0 +1,305 @@
+"""Modal GPU entrypoints for Gemma 4 12B Frozen Eval, Stage 1–2 SFT, Adapter Merge, and Stage 3 GRPO RL."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import modal
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+APP_NAME = "tunelm-v2-train"
+DATA_VOL_NAME = "tunelm-v2-data"
+HF_CACHE_VOL_NAME = "tunelm-v2-hf-cache"
+STRUDEL_CACHE_VOL_NAME = "tunelm-v2-strudel-cache"
+
+app = modal.App(APP_NAME)
+data_vol = modal.Volume.from_name(DATA_VOL_NAME, create_if_missing=True)
+hf_vol = modal.Volume.from_name(HF_CACHE_VOL_NAME, create_if_missing=True)
+strudel_vol = modal.Volume.from_name(STRUDEL_CACHE_VOL_NAME, create_if_missing=True)
+
+VOLUMES = {
+    "/vol/tunelm-v2-data": data_vol,
+    "/hf-cache": hf_vol,
+    "/strudel-cache": strudel_vol,
+}
+
+SECRETS = [modal.Secret.from_name("huggingface-secret")]
+
+COMMON_ENV = {
+    "HF_HOME": "/hf-cache",
+    "HF_HUB_CACHE": "/hf-cache/hub",
+    "TUNELM_DATA_ROOT": "/vol/tunelm-v2-data",
+    "TUNELM_REPO_ROOT": "/app",
+    "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+    "TOKENIZERS_PARALLELISM": "false",
+}
+
+
+def _build_train_image() -> modal.Image:
+    """CUDA 12.6 + Python 3.12 + Node 22 + Gemma 4 transformers/trl/peft + Strudel verifier + neural scorers."""
+    img = (
+        modal.Image.from_registry("nvidia/cuda:12.6.2-cudnn-devel-ubuntu22.04", add_python="3.12")
+        .apt_install(
+            "ffmpeg",
+            "libsndfile1",
+            "git",
+            "curl",
+            "ca-certificates",
+            "libgl1",
+            "libglib2.0-0",
+        )
+        # Install Node 22 LTS for pure-Node Strudel AST verification & Superdough WAV rendering
+        .run_commands(
+            "curl -fsSL https://deb.nodesource.com/setup_22.x | bash -",
+            "apt-get install -y nodejs",
+            "node -v && npm -v",
+        )
+        .pip_install(
+            "torch>=2.6.0",
+            "torchvision",
+            "torchaudio",
+            "transformers>=5.10.0",
+            "trl>=0.16.0",
+            "peft>=0.14.0",
+            "accelerate>=1.4.0",
+            "bitsandbytes>=0.45.0",
+            "datasets>=3.2.0",
+            "huggingface_hub>=0.28.0",
+            "av>=13.0.0",
+            "pillow>=10.4.0",
+            "librosa>=0.10.2",
+            "soundfile>=0.12.1",
+            "scipy>=1.14.0",
+            "numpy>=1.26.4",
+            "pydantic>=2.9.0",
+            "pyyaml>=6.0.2",
+            "pyarrow>=18.0.0",
+            "rich>=13.9.0",
+            "laion-clap>=1.1.4",
+            "audiobox_aesthetics",
+        )
+        .add_local_file(REPO_ROOT / "package.json", "/app/package.json", copy=True)
+        .add_local_file(REPO_ROOT / "package-lock.json", "/app/package-lock.json", copy=True)
+        .run_commands("cd /app && npm ci --omit=dev")
+        .add_local_dir(REPO_ROOT / "configs", "/app/configs")
+        .add_local_dir(REPO_ROOT / "assets", "/app/assets")
+        .add_local_dir(REPO_ROOT / "prompts", "/app/prompts")
+        .add_local_dir(REPO_ROOT / "verifier", "/app/verifier")
+        .add_local_python_source("tunelm")
+    )
+    return img
+
+
+train_image = _build_train_image()
+
+
+@app.function(
+    image=train_image,
+    gpu="H100",
+    cpu=8,
+    memory=65536,
+    timeout=3600 * 12,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_sft_remote(
+    stage: str = "sft_stage1",
+    smoke_steps: int | None = None,
+    limit: int | None = None,
+    resume_adapter: str | None = None,
+    base_model_id: str | None = None,
+    push_to_hub_repo: str | None = None,
+) -> dict:
+    from tunelm.train.config import load_train_config
+    from tunelm.train.sft import run_sft_stage
+
+    cfg = load_train_config(stage, base_model_id=base_model_id)
+    res = run_sft_stage(
+        cfg,
+        smoke_steps=smoke_steps,
+        limit=limit,
+        resume_adapter_override=resume_adapter,
+        push_to_hub_repo=push_to_hub_repo,
+    )
+    data_vol.commit()
+    return res
+
+
+@app.function(
+    image=train_image,
+    gpu="A100-80GB",
+    cpu=8,
+    memory=49152,
+    timeout=3600 * 2,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_merge_remote(
+    adapter_subdir: str,
+    merged_output_subdir: str,
+    base_model_id: str = "google/gemma-4-12B-it",
+) -> dict:
+    from tunelm.train.sft import merge_lora_adapter
+
+    ckpt_root = Path("/vol/tunelm-v2-data/checkpoints")
+    adapter_dir = Path(adapter_subdir) if Path(adapter_subdir).is_absolute() else ckpt_root / adapter_subdir
+    merged_dir = (
+        Path(merged_output_subdir)
+        if Path(merged_output_subdir).is_absolute()
+        else ckpt_root / merged_output_subdir
+    )
+    out = merge_lora_adapter(
+        base_model_id=base_model_id,
+        adapter_dir=adapter_dir,
+        merged_output_dir=merged_dir,
+    )
+    data_vol.commit()
+    return {"merged_model_dir": str(out)}
+
+
+@app.function(
+    image=train_image,
+    gpu="H100",
+    cpu=12,
+    memory=65536,
+    timeout=3600 * 12,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_grpo_remote(
+    smoke_steps: int | None = None,
+    limit: int | None = None,
+    merged_sft_model: str | None = None,
+    push_to_hub_repo: str | None = None,
+) -> dict:
+    from tunelm.train.config import load_train_config
+    from tunelm.train.grpo import run_grpo_stage
+
+    cfg = load_train_config("grpo_stage3")
+    res = run_grpo_stage(
+        cfg,
+        smoke_steps=smoke_steps,
+        limit=limit,
+        merged_sft_model_override=merged_sft_model,
+        push_to_hub_repo=push_to_hub_repo,
+    )
+    data_vol.commit()
+    strudel_vol.commit()
+    return res
+
+
+@app.function(
+    image=train_image,
+    gpu="A100-80GB",
+    cpu=10,
+    memory=49152,
+    timeout=3600 * 4,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_eval_remote(
+    run_name: str = "base_gemma4_12b_it",
+    model_path: str | None = None,
+    adapter_path: str | None = None,
+    modalities: str = "text,edit,image,video",
+    limit: int | None = None,
+    neural_scorers: bool = True,
+) -> dict:
+    from tunelm.eval.frozen_eval import run_frozen_eval
+    from tunelm.train.config import load_train_config
+
+    cfg = load_train_config("eval_frozen")
+    mods = [m.strip() for m in modalities.split(",") if m.strip()]
+    resolved_adapter = adapter_path
+    if resolved_adapter and not Path(resolved_adapter).is_absolute():
+        resolved_adapter = str(Path("/vol/tunelm-v2-data/checkpoints") / resolved_adapter)
+    resolved_model = model_path
+    if resolved_model and not resolved_model.startswith("google/") and not Path(resolved_model).is_absolute():
+        cand = Path("/vol/tunelm-v2-data/checkpoints") / resolved_model
+        if cand.exists():
+            resolved_model = str(cand)
+
+    res = run_frozen_eval(
+        cfg,
+        run_name=run_name,
+        model_path=resolved_model,
+        adapter_path=resolved_adapter,
+        modalities=mods,
+        limit=limit,
+        use_neural_scorers=neural_scorers,
+    )
+    data_vol.commit()
+    strudel_vol.commit()
+    return res
+
+
+@app.local_entrypoint()
+def train_sft(
+    stage: str = "sft_stage1",
+    smoke_steps: int = 0,
+    limit: int = 0,
+    resume_adapter: str = "",
+    base_model_id: str = "",
+    push_to_hub_repo: str = "",
+) -> None:
+    res = run_sft_remote.remote(
+        stage=stage,
+        smoke_steps=smoke_steps or None,
+        limit=limit or None,
+        resume_adapter=resume_adapter or None,
+        base_model_id=base_model_id or None,
+        push_to_hub_repo=push_to_hub_repo or None,
+    )
+    print(json.dumps(res, indent=2))
+
+
+@app.local_entrypoint()
+def merge_adapter(
+    adapter_subdir: str = "gemma4_12b_stage2_multimodal/final_adapter",
+    merged_output_subdir: str = "gemma4_12b_stage2_multimodal/merged_model",
+    base_model_id: str = "google/gemma-4-12B-it",
+) -> None:
+    res = run_merge_remote.remote(adapter_subdir, merged_output_subdir, base_model_id)
+    print(json.dumps(res, indent=2))
+
+
+@app.local_entrypoint()
+def train_grpo(
+    smoke_steps: int = 0,
+    limit: int = 0,
+    merged_sft_model: str = "",
+    push_to_hub_repo: str = "",
+) -> None:
+    res = run_grpo_remote.remote(
+        smoke_steps=smoke_steps or None,
+        limit=limit or None,
+        merged_sft_model=merged_sft_model or None,
+        push_to_hub_repo=push_to_hub_repo or None,
+    )
+    print(json.dumps(res, indent=2))
+
+
+@app.local_entrypoint()
+def eval_frozen(
+    run_name: str = "base_gemma4_12b_it",
+    model_path: str = "",
+    adapter_path: str = "",
+    modalities: str = "text,edit,image,video",
+    limit: int = 0,
+    neural_scorers: bool = True,
+) -> None:
+    res = run_eval_remote.remote(
+        run_name=run_name,
+        model_path=model_path or None,
+        adapter_path=adapter_path or None,
+        modalities=modalities,
+        limit=limit or None,
+        neural_scorers=neural_scorers,
+    )
+    print(json.dumps(res, indent=2))

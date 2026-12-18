@@ -1,0 +1,16 @@
+# Frozen 200-Sample Benchmark Evaluation Config (Zero-Shot Base vs SFT1 vs SFT2 vs GRPO)
+stage_name: "eval_frozen"
+eval_file: "packed/eval_frozen.jsonl"
+references_file: "packed/eval_frozen_references.jsonl"
+
+eval:
+  max_new_tokens: 4096
+  temperature: 0.6                     # Mild sampling (or set 0.0 for greedy) for reproducible benchmarking
+  top_p: 0.95
+  top_k: 64
+  do_sample: true
+  render_workers: 6
+  render_timeout_sec: 90.0
+  use_neural_scorers: true
+  keep_rendered_wavs: false            # Set true to archive generated WAVs for listening QA
+  modalities: ["text", "edit", "image", "video"]
