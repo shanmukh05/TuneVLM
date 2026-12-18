@@ -25,19 +25,43 @@ def _load_qa_verdicts(stage_path: Path) -> dict[str, QAReviewRecord]:
     return verdicts
 
 
+_DIR_CACHE: dict[Path, set[str]] = {}
+
+
+def _fast_is_file(path: Path) -> bool:
+    """Cached parent-directory membership check (avoids 30k individual FUSE stat calls)."""
+    parent = path.parent
+    names = _DIR_CACHE.get(parent)
+    if names is None:
+        try:
+            names = set(p.name for p in parent.iterdir()) if parent.is_dir() else set()
+        except OSError:
+            names = set()
+        _DIR_CACHE[parent] = names
+    return path.name in names
+
+
 def _copy_student_media(
-    data_root: Path, packed_media_root: Path, rel_paths: list[str]
+    data_root: Path,
+    packed_media_root: Path,
+    rel_paths: list[str],
+    *,
+    copy_media: bool = False,
 ) -> list[str]:
+    """Resolve student media paths, verifying each file exists without duplicating 30k files when copy_media=False."""
     out: list[str] = []
     for rel in rel_paths:
         src = data_root / rel
-        if not src.is_file():
+        if not _fast_is_file(src):
             continue
-        dst = packed_media_root / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if not dst.exists():
-            shutil.copy2(src, dst)
-        out.append(f"media/{rel}")
+        if copy_media:
+            dst = packed_media_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dst.exists():
+                shutil.copy2(src, dst)
+            out.append(f"media/{rel}")
+        else:
+            out.append(rel)
     return out
 
 
@@ -319,8 +343,10 @@ def pack_student_dataset(cfg: dict[str, Any]) -> dict[str, Any]:
     tier = cfg["tier"]
     packed_dir = root / "packed"
     packed_media = packed_dir / "media"
+    copy_media = bool(pcfg.get("copy_media", False))
     packed_dir.mkdir(parents=True, exist_ok=True)
-    packed_media.mkdir(parents=True, exist_ok=True)
+    if copy_media:
+        packed_media.mkdir(parents=True, exist_ok=True)
 
     drop_verdicts = set(pcfg.get("drop_qa_verdicts", ["rejected"]))
     honor_qa = bool(pcfg.get("honor_qa_reviews", True))
