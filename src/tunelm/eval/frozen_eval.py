@@ -101,6 +101,202 @@ def _summarize_group(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def score_and_finalize_frozen_eval(
+    cfg: dict[str, Any],
+    *,
+    run_name: str,
+    model_label: str,
+    generations: list[dict[str, Any]],
+    out_dir: Path,
+    adapter_path: str | None = None,
+    use_neural_scorers: bool | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+    archive_to_hf: bool = True,
+) -> dict[str, Any]:
+    """Render Strudel outputs, compute DSP + neural metrics, write predictions/summary, log to W&B & HF."""
+    data_root = Path(cfg["paths"]["data_root"])
+    hf_repo = cfg["paths"].get("hf_dataset_repo")
+    ecfg = cfg["eval"]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    base_data_cfg = load_base_config()
+    ver_cfg = base_data_cfg["verification"]
+    audio_cfg = base_data_cfg["audio"]
+
+    asset_cache = Path(cfg["paths"]["strudel_asset_cache"])
+    keep_wavs = bool(ecfg.get("keep_rendered_wavs", False))
+    wav_root = out_dir / "rendered_wavs" if keep_wavs else Path(tempfile.mkdtemp(prefix="tunelm-eval-wavs-"))
+    wav_root.mkdir(parents=True, exist_ok=True)
+    render_timeout = float(ecfg.get("render_timeout_sec", 90.0))
+
+    def _score_one(item: dict[str, Any]) -> dict[str, Any]:
+        row = item["row"]
+        ref = item["ref"]
+        ex_id = str(row["example_id"])
+        modality = str(row["modality"])
+        thinking = item.get("thinking", "")
+        code = item.get("strudel_code", "")
+        dur = float(row.get("duration_sec") or 24.0)
+
+        guard = evaluate_guardrails(thinking, complementary_text=None, enforce_non_visual=False)
+        wav_out = wav_root / f"{ex_id}.wav"
+        r_res = render_strudel_wav(
+            code,
+            wav_out,
+            asset_cache,
+            seconds=min(35.0, max(16.0, dur)),
+            timeout_sec=render_timeout,
+        )
+
+        compile_valid = bool(r_res.verification and r_res.verification.valid)
+        render_valid = bool(r_res.valid and wav_out.is_file())
+        audio_healthy = bool(
+            render_valid
+            and (r_res.rms_dbfs is not None and r_res.rms_dbfs >= -38.0)
+            and (r_res.peak_dbfs is not None and r_res.peak_dbfs <= -0.05)
+            and (r_res.silence_ratio is not None and r_res.silence_ratio <= 0.30)
+        )
+
+        metrics_dict: dict[str, Any] = {
+            "rms_dbfs": r_res.rms_dbfs,
+            "peak_dbfs": r_res.peak_dbfs,
+            "silence_ratio": r_res.silence_ratio,
+        }
+
+        if render_valid:
+            ref_audio_rel = ref.get("reference_audio_path")
+            ref_audio = (
+                resolve_media_path(ref_audio_rel, data_root=data_root, hf_dataset_repo=hf_repo)
+                if ref_audio_rel
+                else None
+            )
+            cuts = [SceneCut.model_validate(c) for c in (row.get("scene_cuts") or [])]
+            try:
+                dsp = compute_dsp_diff_metrics(
+                    ref_audio,
+                    wav_out,
+                    scene_cuts=cuts or None,
+                    render_stats={
+                        "rms_dbfs": r_res.rms_dbfs,
+                        "peak_dbfs": r_res.peak_dbfs,
+                        "clip_ratio": r_res.clip_ratio,
+                        "silence_ratio": r_res.silence_ratio,
+                    },
+                )
+                dsp = score_and_gate_metrics(
+                    dsp,
+                    ver_cfg,
+                    audio_cfg,
+                    has_reference_audio=bool(ref_audio and ref_audio.is_file()),
+                    has_scene_cuts=bool(cuts),
+                )
+                metrics_dict = dsp.model_dump()
+            except Exception as exc:
+                metrics_dict["diff_error"] = str(exc)
+
+        rec: dict[str, Any] = {
+            "example_id": ex_id,
+            "sample_id": row.get("sample_id"),
+            "modality": modality,
+            "source": ref.get("source") or row.get("slice_name"),
+            "prompt_style": row.get("prompt_style"),
+            "compile_valid": compile_valid,
+            "render_valid": render_valid,
+            "audio_healthy": audio_healthy,
+            "render_error": r_res.error,
+            "guardrails_passed": bool(guard.passed),
+            "audio_leak_hits": list(guard.audio_leak_hits),
+            "thinking": thinking,
+            "strudel_code": code,
+            "wav_path": str(wav_out) if render_valid else None,
+            "metrics": metrics_dict,
+        }
+        if item.get("api_error"):
+            rec["api_error"] = item["api_error"]
+        if item.get("usage"):
+            rec["usage"] = item["usage"]
+        return rec
+
+    workers = max(1, int(ecfg.get("render_workers", 6)))
+    scored: list[dict[str, Any]] = []
+    print(f"[eval] Rendering & verifying {len(generations)} Strudel outputs ({workers} Node workers)...")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_score_one, g) for g in generations]
+        for fut in as_completed(futs):
+            scored.append(fut.result())
+
+    # Optional GPU neural scoring (LAION-CLAP, EmbeddingGemma-2 multi-frame visual-audio, Audiobox Aesthetics)
+    want_neural = (
+        bool(ecfg.get("use_neural_scorers", True)) if use_neural_scorers is None else bool(use_neural_scorers)
+    )
+    if want_neural:
+        from tunelm.train.formatting import _subsample_indices
+        from tunelm.train.rewards import MultimodalRewardScorer, is_minimal_visual_prompt
+
+        neural = MultimodalRewardScorer(enable_neural=True, offload_to_cpu=False, fail_fast=False)
+        row_by_id = {str(g["row"]["example_id"]): g["row"] for g in generations}
+        valid_recs = [rec for rec in scored if rec["render_valid"] and rec["wav_path"]]
+        batch_items: list[dict[str, Any]] = []
+        for rec in valid_recs:
+            row = row_by_id[rec["example_id"]]
+            user_prompt = str((row.get("messages") or [{}])[0].get("content") or "")
+            vpaths: list[Path] = []
+            if row.get("images"):
+                ip = resolve_media_path(row["images"][0], data_root=data_root, hf_dataset_repo=hf_repo)
+                if ip is not None:
+                    vpaths.append(ip)
+            elif row.get("video_frames"):
+                frames = [f for f in row["video_frames"] if f]
+                for fi in _subsample_indices(len(frames), 6):
+                    fp = resolve_media_path(frames[fi], data_root=data_root, hf_dataset_repo=hf_repo)
+                    if fp is not None:
+                        vpaths.append(fp)
+            batch_items.append(
+                {
+                    "wav_path": Path(rec["wav_path"]),
+                    "prompt_text": user_prompt,
+                    "visual_paths": vpaths,
+                    "skip_clap": rec["modality"] in ("image", "video") and is_minimal_visual_prompt(user_prompt),
+                }
+            )
+        neural_scores = neural.score_batch_neural(batch_items)
+        for rec, ns in zip(valid_recs, neural_scores):
+            rec["metrics"].update(ns)
+
+    if not keep_wavs:
+        shutil.rmtree(wav_root, ignore_errors=True)
+        for rec in scored:
+            rec["wav_path"] = None
+
+    scored.sort(key=lambda r: r["example_id"])
+    by_mod: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in scored:
+        by_mod[r["modality"]].append(r)
+
+    summary: dict[str, Any] = {
+        "run_name": run_name,
+        "model_path": model_label,
+        "adapter_path": adapter_path,
+        **(extra_metadata or {}),
+        "overall": _summarize_group(scored),
+        "by_modality": {m: _summarize_group(by_mod[m]) for m in sorted(by_mod)},
+    }
+
+    with (out_dir / "predictions.jsonl").open("w", encoding="utf-8") as fh:
+        for r in scored:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+    (out_dir / "eval_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+    # Log metrics to W&B and archive eval_summary.json + predictions.jsonl to HF dataset repo
+    log_eval_summary_to_wandb(cfg, run_name=run_name, summary=summary)
+    if archive_to_hf:
+        archived = push_eval_results_to_hf(cfg, run_name=run_name, out_dir=out_dir)
+        if archived:
+            summary["hf_eval_archive"] = archived
+            (out_dir / "eval_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
 def run_frozen_eval(
     cfg: dict[str, Any],
     *,
@@ -237,175 +433,13 @@ def run_frozen_eval(
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    # 2. Parallel Node Superdough WAV rendering + DSP audio/cut-sync/guardrail verification
-    base_data_cfg = load_base_config()
-    ver_cfg = base_data_cfg["verification"]
-    audio_cfg = base_data_cfg["audio"]
-
-    asset_cache = Path(cfg["paths"]["strudel_asset_cache"])
-    keep_wavs = bool(ecfg.get("keep_rendered_wavs", False))
-    wav_root = out_dir / "rendered_wavs" if keep_wavs else Path(tempfile.mkdtemp(prefix="tunelm-eval-wavs-"))
-    wav_root.mkdir(parents=True, exist_ok=True)
-    render_timeout = float(ecfg.get("render_timeout_sec", 90.0))
-
-    def _score_one(item: dict[str, Any]) -> dict[str, Any]:
-        row = item["row"]
-        ref = item["ref"]
-        ex_id = str(row["example_id"])
-        modality = str(row["modality"])
-        thinking = item["thinking"]
-        code = item["strudel_code"]
-        dur = float(row.get("duration_sec") or 24.0)
-
-        guard = evaluate_guardrails(thinking, complementary_text=None, enforce_non_visual=False)
-        wav_out = wav_root / f"{ex_id}.wav"
-        r_res = render_strudel_wav(
-            code,
-            wav_out,
-            asset_cache,
-            seconds=min(35.0, max(16.0, dur)),
-            timeout_sec=render_timeout,
-        )
-
-        compile_valid = bool(r_res.verification and r_res.verification.valid)
-        render_valid = bool(r_res.valid and wav_out.is_file())
-        audio_healthy = bool(
-            render_valid
-            and (r_res.rms_dbfs is not None and r_res.rms_dbfs >= -38.0)
-            and (r_res.peak_dbfs is not None and r_res.peak_dbfs <= -0.05)
-            and (r_res.silence_ratio is not None and r_res.silence_ratio <= 0.30)
-        )
-
-        metrics_dict: dict[str, Any] = {
-            "rms_dbfs": r_res.rms_dbfs,
-            "peak_dbfs": r_res.peak_dbfs,
-            "silence_ratio": r_res.silence_ratio,
-        }
-
-        if render_valid:
-            ref_audio_rel = ref.get("reference_audio_path")
-            ref_audio = (
-                resolve_media_path(ref_audio_rel, data_root=data_root, hf_dataset_repo=hf_repo)
-                if ref_audio_rel
-                else None
-            )
-            cuts = [SceneCut.model_validate(c) for c in (row.get("scene_cuts") or [])]
-            try:
-                dsp = compute_dsp_diff_metrics(
-                    ref_audio,
-                    wav_out,
-                    scene_cuts=cuts or None,
-                    render_stats={
-                        "rms_dbfs": r_res.rms_dbfs,
-                        "peak_dbfs": r_res.peak_dbfs,
-                        "clip_ratio": r_res.clip_ratio,
-                        "silence_ratio": r_res.silence_ratio,
-                    },
-                )
-                dsp = score_and_gate_metrics(
-                    dsp,
-                    ver_cfg,
-                    audio_cfg,
-                    has_reference_audio=bool(ref_audio and ref_audio.is_file()),
-                    has_scene_cuts=bool(cuts),
-                )
-                metrics_dict = dsp.model_dump()
-            except Exception as exc:
-                metrics_dict["diff_error"] = str(exc)
-
-        return {
-            "example_id": ex_id,
-            "sample_id": row.get("sample_id"),
-            "modality": modality,
-            "source": ref.get("source") or row.get("slice_name"),
-            "prompt_style": row.get("prompt_style"),
-            "compile_valid": compile_valid,
-            "render_valid": render_valid,
-            "audio_healthy": audio_healthy,
-            "render_error": r_res.error,
-            "guardrails_passed": bool(guard.passed),
-            "audio_leak_hits": list(guard.audio_leak_hits),
-            "thinking": thinking,
-            "strudel_code": code,
-            "wav_path": str(wav_out) if render_valid else None,
-            "metrics": metrics_dict,
-        }
-
-    workers = max(1, int(ecfg.get("render_workers", 6)))
-    scored: list[dict[str, Any]] = []
-    print(f"[eval] Rendering & verifying {len(generations)} Strudel outputs ({workers} Node workers)...")
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = [pool.submit(_score_one, g) for g in generations]
-        for fut in as_completed(futs):
-            scored.append(fut.result())
-
-    # 3. Optional GPU neural scoring (LAION-CLAP, EmbeddingGemma-2 multi-frame visual-audio, Audiobox Aesthetics)
-    want_neural = (
-        bool(ecfg.get("use_neural_scorers", True)) if use_neural_scorers is None else bool(use_neural_scorers)
+    return score_and_finalize_frozen_eval(
+        cfg,
+        run_name=run_name,
+        model_label=model_path or cfg["model"]["base_model_id"],
+        generations=generations,
+        out_dir=out_dir,
+        adapter_path=adapter_path,
+        use_neural_scorers=use_neural_scorers,
+        archive_to_hf=(limit is None),
     )
-    if want_neural:
-        from tunelm.train.formatting import _subsample_indices
-        from tunelm.train.rewards import MultimodalRewardScorer, is_minimal_visual_prompt
-
-        # LLM was already freed above -> run neural scorers directly on GPU without CPU offload overhead
-        neural = MultimodalRewardScorer(enable_neural=True, offload_to_cpu=False, fail_fast=False)
-        row_by_id = {str(g["row"]["example_id"]): g["row"] for g in generations}
-        valid_recs = [rec for rec in scored if rec["render_valid"] and rec["wav_path"]]
-        batch_items: list[dict[str, Any]] = []
-        for rec in valid_recs:
-            row = row_by_id[rec["example_id"]]
-            user_prompt = str((row.get("messages") or [{}])[0].get("content") or "")
-            vpaths: list[Path] = []
-            if row.get("images"):
-                ip = resolve_media_path(row["images"][0], data_root=data_root, hf_dataset_repo=hf_repo)
-                if ip is not None:
-                    vpaths.append(ip)
-            elif row.get("video_frames"):
-                frames = [f for f in row["video_frames"] if f]
-                for fi in _subsample_indices(len(frames), 6):
-                    fp = resolve_media_path(frames[fi], data_root=data_root, hf_dataset_repo=hf_repo)
-                    if fp is not None:
-                        vpaths.append(fp)
-            batch_items.append(
-                {
-                    "wav_path": Path(rec["wav_path"]),
-                    "prompt_text": user_prompt,
-                    "visual_paths": vpaths,
-                    "skip_clap": rec["modality"] in ("image", "video") and is_minimal_visual_prompt(user_prompt),
-                }
-            )
-        neural_scores = neural.score_batch_neural(batch_items)
-        for rec, ns in zip(valid_recs, neural_scores):
-            rec["metrics"].update(ns)
-
-    if not keep_wavs:
-        shutil.rmtree(wav_root, ignore_errors=True)
-        for rec in scored:
-            rec["wav_path"] = None
-
-    scored.sort(key=lambda r: r["example_id"])
-    by_mod: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in scored:
-        by_mod[r["modality"]].append(r)
-
-    summary = {
-        "run_name": run_name,
-        "model_path": model_path or cfg["model"]["base_model_id"],
-        "adapter_path": adapter_path,
-        "overall": _summarize_group(scored),
-        "by_modality": {m: _summarize_group(by_mod[m]) for m in sorted(by_mod)},
-    }
-
-    with (out_dir / "predictions.jsonl").open("w", encoding="utf-8") as fh:
-        for r in scored:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-    (out_dir / "eval_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-
-    # Log metrics to W&B and archive eval_summary.json + predictions.jsonl to HF dataset repo
-    log_eval_summary_to_wandb(cfg, run_name=run_name, summary=summary)
-    if limit is None:
-        archived = push_eval_results_to_hf(cfg, run_name=run_name, out_dir=out_dir)
-        if archived:
-            summary["hf_eval_archive"] = archived
-            (out_dir / "eval_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    return summary

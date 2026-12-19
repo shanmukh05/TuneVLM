@@ -188,7 +188,7 @@ def push_eval_results_to_hf(
     from huggingface_hub import HfApi
 
     api = HfApi(token=token)
-    for fname in ("eval_summary.json", "predictions.jsonl"):
+    for fname in ("eval_summary.json", "predictions.jsonl", "metrics.json", "leaderboard.csv", "clip_scores.jsonl"):
         fp = out_dir / fname
         if fp.is_file():
             api.upload_file(
@@ -196,7 +196,7 @@ def push_eval_results_to_hf(
                 path_in_repo=f"eval_results/{run_name}/{fname}",
                 repo_id=repo_id,
                 repo_type="dataset",
-                commit_message=f"Archive TuneVLM frozen eval: {run_name} ({fname})",
+                commit_message=f"Archive TuneVLM eval: {run_name} ({fname})",
             )
     print(f"[hf-hub] Archived eval results -> {repo_id}/eval_results/{run_name}/", flush=True)
     return f"{repo_id}/eval_results/{run_name}"

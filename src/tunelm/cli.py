@@ -472,10 +472,20 @@ def _cmd_eval_frozen(args: argparse.Namespace) -> None:
             "--modalities",
             args.modalities,
         ]
+        if args.provider:
+            cmd.extend(["--provider", args.provider])
         if args.model:
             cmd.extend(["--model-path", args.model])
         if args.adapter:
             cmd.extend(["--adapter-path", args.adapter])
+        if args.with_docs:
+            cmd.append("--with-docs")
+        if args.thinking_level:
+            cmd.extend(["--thinking-level", args.thinking_level])
+        if args.attempts != 1:
+            cmd.extend(["--attempts", str(args.attempts)])
+        if args.concurrency != 4:
+            cmd.extend(["--concurrency", str(args.concurrency)])
         if args.limit:
             cmd.extend(["--limit", str(args.limit)])
         if args.no_neural_scorers:
@@ -483,22 +493,147 @@ def _cmd_eval_frozen(args: argparse.Namespace) -> None:
         console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
         raise SystemExit(subprocess.call(cmd))
 
-    from tunelm.eval.frozen_eval import run_frozen_eval
     from tunelm.train.config import load_train_config
 
     cfg = load_train_config("eval_frozen", data_root=args.data_root)
     mods = [m.strip() for m in args.modalities.split(",") if m.strip()]
-    res = run_frozen_eval(
-        cfg,
-        run_name=args.run_name,
-        model_path=args.model,
-        adapter_path=args.adapter,
-        modalities=mods,
-        limit=args.limit,
-        use_neural_scorers=not args.no_neural_scorers,
-        dry_run=args.dry_run,
-    )
+    if args.provider:
+        from tunelm.eval.provider_eval import run_provider_frozen_eval
+
+        res = run_provider_frozen_eval(
+            cfg,
+            run_name=args.run_name,
+            provider=args.provider,
+            model=args.model,
+            with_docs=args.with_docs,
+            thinking_level=args.thinking_level,
+            attempts=args.attempts,
+            concurrency=args.concurrency,
+            modalities=mods,
+            limit=args.limit,
+            use_neural_scorers=not args.no_neural_scorers,
+            dry_run=args.dry_run,
+        )
+    else:
+        from tunelm.eval.frozen_eval import run_frozen_eval
+
+        res = run_frozen_eval(
+            cfg,
+            run_name=args.run_name,
+            model_path=args.model,
+            adapter_path=args.adapter,
+            modalities=mods,
+            limit=args.limit,
+            use_neural_scorers=not args.no_neural_scorers,
+            dry_run=args.dry_run,
+        )
     console.print_json(json.dumps(res, indent=2))
+
+
+def _cmd_eval_musicprefs(args: argparse.Namespace) -> None:
+    _load_dotenv()
+    if args.modal and not args.dry_run:
+        import subprocess
+
+        cmd = [
+            "modal",
+            "run",
+            "src/tunelm/modal_apps/train_jobs.py::eval_musicprefs",
+            "--run-name",
+            args.run_name,
+            "--seconds",
+            str(args.seconds),
+        ]
+        if args.provider:
+            cmd.extend(["--provider", args.provider])
+        if args.model:
+            cmd.extend(["--model-path", args.model])
+        if args.adapter:
+            cmd.extend(["--adapter-path", args.adapter])
+        if args.with_docs:
+            cmd.append("--with-docs")
+        if args.thinking_level:
+            cmd.extend(["--thinking-level", args.thinking_level])
+        if args.attempts != 1:
+            cmd.extend(["--attempts", str(args.attempts)])
+        if args.concurrency != 4:
+            cmd.extend(["--concurrency", str(args.concurrency)])
+        if args.limit:
+            cmd.extend(["--limit", str(args.limit)])
+        if args.skip_generate:
+            cmd.append("--skip-generate")
+        if args.skip_score:
+            cmd.append("--skip-score")
+        console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
+        raise SystemExit(subprocess.call(cmd))
+
+    from tunelm.eval.musicprefs_eval import (
+        DEFAULT_PROMPTS_CSV,
+        REPO_ROOT,
+        generate_musicprefs_audio,
+        score_musicprefs_leaderboard,
+    )
+    from tunelm.train.config import load_train_config
+
+    cfg = load_train_config("eval_frozen", data_root=args.data_root)
+    prompts_csv = args.prompts_csv or (REPO_ROOT / DEFAULT_PROMPTS_CSV)
+    audio_out_dir = (
+        args.audio_dir
+        or (REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "audio" / args.run_name)
+    )
+    out_dir = Path(cfg["paths"]["results_dir"]) / f"musicprefs_{args.run_name}"
+
+    out: dict = {}
+    if not args.skip_generate:
+        out["generation"] = generate_musicprefs_audio(
+            cfg,
+            run_name=args.run_name,
+            prompts_csv=prompts_csv,
+            audio_out_dir=audio_out_dir,
+            seconds=args.seconds,
+            model_path=args.model,
+            adapter_path=args.adapter,
+            provider=args.provider,
+            with_docs=args.with_docs,
+            thinking_level=args.thinking_level,
+            attempts=args.attempts,
+            concurrency=args.concurrency,
+            limit=args.limit,
+            dry_run=args.dry_run,
+        )
+    if not args.skip_score and not args.dry_run:
+        out["leaderboard"] = score_musicprefs_leaderboard(
+            cfg,
+            run_name=args.run_name,
+            candidate_audio_dir=audio_out_dir,
+            prompts_csv=prompts_csv,
+            out_dir=out_dir,
+            seconds=args.seconds,
+            include_v1_baselines=not args.no_v1_baselines,
+            match_rendered=True,
+            limit=args.limit,
+        )
+        rows = out["leaderboard"].get("models") or []
+        if rows:
+            tbl = Table(title=f"MusicPrefs {args.seconds:g}s Leaderboard ({args.run_name})")
+            for col in ("Model", "Source", "N", "CLAP ↑", "FAD ↓", "FAD-CLAP ↓", "MAD ↓", "CE ↑", "PQ ↑"):
+                tbl.add_column(col)
+            for r in rows:
+                fmt = lambda v: f"{v:.4f}" if isinstance(v, (int, float)) else "-"
+                tbl.add_row(
+                    str(r.get("model_name", "")),
+                    str(r.get("source", "")),
+                    str(r.get("prompts", "")),
+                    fmt(r.get("clap")),
+                    fmt(r.get("fad")),
+                    fmt(r.get("fad_clap")),
+                    fmt(r.get("mad")),
+                    fmt(r.get("audiobox_ce")),
+                    fmt(r.get("audiobox_pq")),
+                )
+            console.print(tbl)
+
+    console.print_json(json.dumps(out, indent=2))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -721,20 +856,64 @@ def build_parser() -> argparse.ArgumentParser:
     tgrpo.add_argument("--dry-run", action="store_true")
     tgrpo.set_defaults(func=_cmd_train_grpo)
 
-    # eval (200-sample Frozen Benchmark)
-    eval_p = sub.add_parser("eval", help="Frozen 200-sample multimodal benchmark evaluation")
+    # eval (200-sample Frozen Multimodal Benchmark + V1-Compatible 120-prompt MusicPrefs)
+    eval_p = sub.add_parser(
+        "eval",
+        help="Benchmark evaluation: 200-sample Frozen Multimodal Eval & V1-compatible 120-prompt MusicPrefs",
+    )
     esub = eval_p.add_subparsers(dest="eval_cmd", required=True)
-    ef = esub.add_parser("frozen", help="Evaluate base or finetuned Gemma 4 12B on packed/eval_frozen.jsonl")
-    ef.add_argument("--run-name", required=True, help="Output name (e.g. base_gemma4_12b_it, sft_stage1, sft_stage2)")
+    ef = esub.add_parser(
+        "frozen",
+        help="Evaluate TuneVLM/Gemma 4 OR frontier APIs (--provider) on packed/eval_frozen.jsonl",
+    )
+    ef.add_argument("--run-name", required=True, help="Output name (e.g. base_gemma4_12b_it, gemini_4_hydrogen)")
     ef.add_argument("--data-root", type=Path, default=None)
-    ef.add_argument("--model", default=None, help="Base or merged model path (default: google/gemma-4-12B-it)")
-    ef.add_argument("--adapter", default=None, help="Optional LoRA adapter path/subdir")
+    ef.add_argument(
+        "--provider",
+        choices=["gemini", "openai", "anthropic", "openrouter"],
+        default=None,
+        help="Evaluate an external commercial/API model instead of a local Gemma 4 checkpoint",
+    )
+    ef.add_argument("--model", default=None, help="Checkpoint path OR provider model ID (e.g. gemini-4-hydrogen)")
+    ef.add_argument("--adapter", default=None, help="Optional LoRA adapter path/subdir (Gemma 4 mode)")
+    ef.add_argument(
+        "--with-docs",
+        action="store_true",
+        help="Inject compacted Strudel docs into system prompt (provider API mode only)",
+    )
+    ef.add_argument("--thinking-level", choices=["minimal", "low", "medium", "high"], default=None)
+    ef.add_argument("--attempts", type=int, default=1, help="Syntax-verify retry attempts (1 = strict single-shot)")
+    ef.add_argument("--concurrency", type=int, default=4, help="Parallel API requests (provider mode)")
     ef.add_argument("--modalities", default="text,edit,image,video")
     ef.add_argument("--limit", type=int, default=None)
     ef.add_argument("--no-neural-scorers", action="store_true")
     ef.add_argument("--modal", action="store_true", help="Launch on Modal A100-80GB GPU")
     ef.add_argument("--dry-run", action="store_true")
     ef.set_defaults(func=_cmd_eval_frozen)
+
+    em = esub.add_parser(
+        "musicprefs",
+        help="V1-compatible 120-prompt MusicPrefs benchmark (CLAP, FAD, FAD-CLAP, MAD, Audiobox CE/PQ)",
+    )
+    em.add_argument("--run-name", required=True, help="System name on leaderboard (e.g. tunevlm_stage2_sft)")
+    em.add_argument("--data-root", type=Path, default=None)
+    em.add_argument("--provider", choices=["gemini", "openai", "anthropic", "openrouter"], default=None)
+    em.add_argument("--model", default=None, help="Checkpoint path OR provider model ID")
+    em.add_argument("--adapter", default=None, help="Optional LoRA adapter path/subdir (Gemma 4 mode)")
+    em.add_argument("--with-docs", action="store_true", help="Inject Strudel docs (provider mode)")
+    em.add_argument("--thinking-level", choices=["minimal", "low", "medium", "high"], default=None)
+    em.add_argument("--seconds", type=float, default=10.0, help="Scoring prefix window (10 or 20 to match V1)")
+    em.add_argument("--prompts-csv", type=Path, default=None, help="Override MusicPrefs prompts.csv")
+    em.add_argument("--audio-dir", type=Path, default=None, help="Override rendered WAV output directory")
+    em.add_argument("--attempts", type=int, default=1, help="Retry attempts if Strudel rendering fails")
+    em.add_argument("--concurrency", type=int, default=4, help="Parallel API requests (provider mode)")
+    em.add_argument("--limit", type=int, default=None)
+    em.add_argument("--skip-generate", action="store_true", help="Score existing WAVs without regenerating")
+    em.add_argument("--skip-score", action="store_true", help="Only generate/render WAVs without scoring")
+    em.add_argument("--no-v1-baselines", action="store_true", help="Score only the target run without V1 baselines")
+    em.add_argument("--modal", action="store_true", help="Generate on Modal A100-80GB + score on Modal L4")
+    em.add_argument("--dry-run", action="store_true")
+    em.set_defaults(func=_cmd_eval_musicprefs)
 
     return p
 

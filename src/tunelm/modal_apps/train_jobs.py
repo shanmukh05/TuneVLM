@@ -62,12 +62,21 @@ def _read_local_env_keys(env_path: Path, keys: tuple[str, ...]) -> dict[str, str
 
 
 def _build_secrets() -> list[modal.Secret]:
-    """Attach Modal secret `tunelm` plus local `.env.local` keys (HF_TOKEN, WANDB_API_KEY, WANDB_PROJECT)."""
+    """Attach Modal secret `tunelm` plus local `.env.local` keys (HF, W&B, and provider API keys)."""
     local_dict: dict[str, str] = {}
     if modal.is_local():
         local_dict = _read_local_env_keys(
             REPO_ROOT / ".env.local",
-            ("HF_TOKEN", "WANDB_API_KEY", "WANDB_PROJECT", "WANDB_ENTITY"),
+            (
+                "HF_TOKEN",
+                "WANDB_API_KEY",
+                "WANDB_PROJECT",
+                "WANDB_ENTITY",
+                "GEMINI_API_KEY",
+                "OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY",
+                "OPENROUTER_API_KEY",
+            ),
         )
     return [
         modal.Secret.from_name("tunelm"),
@@ -133,6 +142,9 @@ def _build_base_train_image() -> modal.Image:
             "rich>=13.9.0",
             "laion-clap>=1.1.7",
             "audiobox-aesthetics>=0.0.4",
+            "google-genai>=1.12.0",
+            "openai>=1.70.0",
+            "anthropic>=0.49.0",
         )
     )
     if modal.is_local():
@@ -141,10 +153,61 @@ def _build_base_train_image() -> modal.Image:
             .add_local_file(str(REPO_ROOT / "package-lock.json"), "/app/package-lock.json", copy=True)
             .run_commands("cd /app && npm ci --omit=dev")
         )
+        prompts_csv = REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
+        if prompts_csv.is_file():
+            img = img.add_local_file(
+                str(prompts_csv),
+                "/app/datasets/v1/audio-benchmarks/musicprefs/prompts.csv",
+            )
+    return img
+
+
+def _build_musicprefs_score_image() -> modal.Image:
+    """Dedicated V1-exact MusicPrefs scoring image (FADtk 1.1.0 + MERT-v1-330M + MAUVE + CLAP + Audiobox).
+
+    Isolated from `train_image` because MERT (`transformers==4.51.3`) and `fadtk==1.1.0` conflict with
+    `transformers>=5.10.0` required by Gemma 4.
+    """
+    img = (
+        modal.Image.from_registry("nvidia/cuda:12.6.2-cudnn-devel-ubuntu22.04", add_python="3.12")
+        .apt_install("ffmpeg", "libsndfile1", "git", "ca-certificates")
+        .pip_install(
+            "torch==2.8.0",
+            "torchaudio==2.8.0",
+            "torchvision==0.23.0",
+            "transformers==4.51.3",
+            "huggingface-hub>=0.28.0",
+            "fadtk==1.1.0",
+            "laion-clap==1.1.7",
+            "mauve-text==0.4.0",
+            "faiss-cpu==1.12.0",
+            "audiobox-aesthetics>=0.0.4",
+            "numpy==1.26.4",
+            "scipy==1.16.3",
+            "pyyaml>=6.0.2",
+            "wandb>=0.19.0",
+            "toml==0.10.2",
+        )
+    )
+    if modal.is_local():
+        img = (
+            img.add_local_dir(str(REPO_ROOT / "configs"), "/app/configs")
+            .add_local_python_source("tunelm")
+        )
+        for rel in (
+            "datasets/v1/audio-benchmarks/musicprefs/prompts.csv",
+            "datasets/v1/audio-benchmarks/fma-pop/mad-10s.npz",
+            "datasets/v1/audio-benchmarks/fma-pop/mad-20s.npz",
+            "results/v1/audio-eval/musicprefs-grpo-step400-10s/metrics.json",
+        ):
+            src = REPO_ROOT / rel
+            if src.is_file():
+                img = img.add_local_file(str(src), f"/app/{rel}")
     return img
 
 
 train_image = _attach_local_sources(_build_base_train_image())
+musicprefs_score_image = _build_musicprefs_score_image()
 
 
 @app.function(
@@ -375,21 +438,229 @@ def train_grpo(
     print(json.dumps(res, indent=2))
 
 
+@app.function(
+    image=train_image,
+    gpu="A100-80GB",
+    cpu=10,
+    memory=49152,
+    timeout=3600 * 4,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_provider_eval_remote(
+    run_name: str,
+    provider: str = "gemini",
+    model: str | None = None,
+    with_docs: bool = False,
+    thinking_level: str | None = None,
+    attempts: int = 1,
+    concurrency: int = 4,
+    modalities: str = "text,edit,image,video",
+    limit: int | None = None,
+    neural_scorers: bool = True,
+) -> dict:
+    from tunelm.eval.provider_eval import run_provider_frozen_eval
+    from tunelm.train.config import load_train_config
+
+    cfg = load_train_config("eval_frozen")
+    mods = [m.strip() for m in modalities.split(",") if m.strip()]
+    res = run_provider_frozen_eval(
+        cfg,
+        run_name=run_name,
+        provider=provider,
+        model=model,
+        with_docs=with_docs,
+        thinking_level=thinking_level,
+        attempts=attempts,
+        concurrency=concurrency,
+        modalities=mods,
+        limit=limit,
+        use_neural_scorers=neural_scorers,
+    )
+    data_vol.commit()
+    hf_vol.commit()
+    strudel_vol.commit()
+    return res
+
+
+@app.function(
+    image=train_image,
+    gpu="A100-80GB",
+    cpu=10,
+    memory=49152,
+    timeout=3600 * 4,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_musicprefs_gen_remote(
+    run_name: str,
+    model_path: str | None = None,
+    adapter_path: str | None = None,
+    provider: str | None = None,
+    with_docs: bool = False,
+    thinking_level: str | None = None,
+    seconds: float = 10.0,
+    attempts: int = 1,
+    concurrency: int = 4,
+    limit: int | None = None,
+) -> dict:
+    from tunelm.eval.musicprefs_eval import DEFAULT_PROMPTS_CSV, generate_musicprefs_audio
+    from tunelm.train.config import load_train_config
+
+    cfg = load_train_config("eval_frozen")
+    resolved_adapter = adapter_path
+    if resolved_adapter and not Path(resolved_adapter).is_absolute():
+        resolved_adapter = str(Path("/vol/tunelm-v2-data/checkpoints") / resolved_adapter)
+    resolved_model = model_path
+    if (
+        not provider
+        and resolved_model
+        and not resolved_model.startswith("google/")
+        and not Path(resolved_model).is_absolute()
+    ):
+        cand = Path("/vol/tunelm-v2-data/checkpoints") / resolved_model
+        if cand.exists():
+            resolved_model = str(cand)
+
+    audio_out_dir = Path("/vol/tunelm-v2-data/musicprefs/audio") / run_name
+    res = generate_musicprefs_audio(
+        cfg,
+        run_name=run_name,
+        prompts_csv=Path("/app") / DEFAULT_PROMPTS_CSV,
+        audio_out_dir=audio_out_dir,
+        seconds=seconds,
+        model_path=resolved_model,
+        adapter_path=resolved_adapter,
+        provider=provider,
+        with_docs=with_docs,
+        thinking_level=thinking_level,
+        attempts=attempts,
+        concurrency=concurrency,
+        limit=limit,
+        on_model_loaded=hf_vol.commit,
+    )
+    data_vol.commit()
+    hf_vol.commit()
+    strudel_vol.commit()
+    return res
+
+
+@app.function(
+    image=musicprefs_score_image,
+    gpu="L4",
+    cpu=6,
+    memory=32768,
+    timeout=3600 * 2,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_musicprefs_score_remote(
+    run_name: str,
+    seconds: float = 10.0,
+    include_v1_baselines: bool = True,
+    limit: int | None = None,
+) -> dict:
+    from tunelm.eval.musicprefs_eval import DEFAULT_PROMPTS_CSV, score_musicprefs_leaderboard
+    from tunelm.train.config import load_train_config
+
+    data_vol.reload()
+    cfg = load_train_config("eval_frozen")
+    audio_dir = Path("/vol/tunelm-v2-data/musicprefs/audio") / run_name
+    out_dir = Path("/vol/tunelm-v2-data/eval_results") / f"musicprefs_{run_name}"
+    mad_ref = Path("/app/datasets/v1/audio-benchmarks/fma-pop") / f"mad-{int(round(seconds))}s.npz"
+    res = score_musicprefs_leaderboard(
+        cfg,
+        run_name=run_name,
+        candidate_audio_dir=audio_dir,
+        prompts_csv=Path("/app") / DEFAULT_PROMPTS_CSV,
+        out_dir=out_dir,
+        seconds=seconds,
+        include_v1_baselines=include_v1_baselines,
+        mad_reference=mad_ref if mad_ref.is_file() else None,
+        embedding_cache=Path("/vol/tunelm-v2-data/musicprefs/embeddings"),
+        limit=limit,
+    )
+    data_vol.commit()
+    hf_vol.commit()
+    return res
+
+
 @app.local_entrypoint()
 def eval_frozen(
     run_name: str = "base_gemma4_12b_it",
     model_path: str = "",
     adapter_path: str = "",
+    provider: str = "",
+    with_docs: bool = False,
+    thinking_level: str = "",
+    attempts: int = 1,
+    concurrency: int = 4,
     modalities: str = "text,edit,image,video",
     limit: int = 0,
     neural_scorers: bool = True,
 ) -> None:
-    res = run_eval_remote.remote(
-        run_name=run_name,
-        model_path=model_path or None,
-        adapter_path=adapter_path or None,
-        modalities=modalities,
-        limit=limit or None,
-        neural_scorers=neural_scorers,
-    )
+    if provider:
+        res = run_provider_eval_remote.remote(
+            run_name=run_name,
+            provider=provider,
+            model=model_path or None,
+            with_docs=with_docs,
+            thinking_level=thinking_level or None,
+            attempts=attempts,
+            concurrency=concurrency,
+            modalities=modalities,
+            limit=limit or None,
+            neural_scorers=neural_scorers,
+        )
+    else:
+        res = run_eval_remote.remote(
+            run_name=run_name,
+            model_path=model_path or None,
+            adapter_path=adapter_path or None,
+            modalities=modalities,
+            limit=limit or None,
+            neural_scorers=neural_scorers,
+        )
     print(json.dumps(res, indent=2))
+
+
+@app.local_entrypoint()
+def eval_musicprefs(
+    run_name: str = "tunevlm_base_gemma4_12b",
+    model_path: str = "",
+    adapter_path: str = "",
+    provider: str = "",
+    with_docs: bool = False,
+    thinking_level: str = "",
+    seconds: float = 10.0,
+    attempts: int = 1,
+    concurrency: int = 4,
+    limit: int = 0,
+    skip_generate: bool = False,
+    skip_score: bool = False,
+) -> None:
+    out: dict = {}
+    if not skip_generate:
+        out["generation"] = run_musicprefs_gen_remote.remote(
+            run_name=run_name,
+            model_path=model_path or None,
+            adapter_path=adapter_path or None,
+            provider=provider or None,
+            with_docs=with_docs,
+            thinking_level=thinking_level or None,
+            seconds=seconds,
+            attempts=attempts,
+            concurrency=concurrency,
+            limit=limit or None,
+        )
+    if not skip_score:
+        out["leaderboard"] = run_musicprefs_score_remote.remote(
+            run_name=run_name,
+            seconds=seconds,
+            include_v1_baselines=True,
+            limit=limit or None,
+        )
+    print(json.dumps(out, indent=2))
