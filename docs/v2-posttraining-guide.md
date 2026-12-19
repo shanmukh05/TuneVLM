@@ -4,44 +4,15 @@ This document is the complete technical reference for **TuneLM V2 post-training*
 
 It covers the end-to-end architecture, Gemma 4 12B backbone & LoRA layer injection, exact chat-template input/output contracts, multi-turn loss masking, Stage 1 & Stage 2 SFT objectives, Stage 3 Audio-Reward GRPO equations & reward pipeline, the 200-sample frozen benchmark suite, and Modal GPU execution.
 
+> **Interactive Draw.io Visuals:** Every diagram below is saved as a standard **`.drawio.svg`** file inside [`docs/diagrams/`](diagrams/) — it renders natively in GitHub/Markdown preview **and** opens directly in [app.diagrams.net](https://app.diagrams.net/) or the VS Code Draw.io extension for editing.
+
 ---
 
 ## 1. End-to-End Post-Training Architecture
 
 TuneLM V2 trains one continuous capability ladder across **three sequential post-training stages**, anchored at every step by the strictly isolated **200-sample Frozen Benchmark** (`packed/eval_frozen.jsonl`):
 
-```mermaid
-flowchart TD
-    Base["Base Model: google/gemma-4-12B-it (11.95B Dense Unified, bf16)"]
-    E0["Frozen Eval #0 (Zero-Shot Baseline, 200 samples)"]
-
-    S1Data["packed/train_sft_stage1.jsonl (6,262 rows: 1A Text + 1B 4-Turn Edits)"]
-    S1["Stage 1 SFT — Text & Edit LoRA (r=32, alpha=64, lr=2e-4, 2 ep, H100)"]
-    E1["Frozen Eval #1 (Exit Gate: compile >= 95%, 0% audio-leak)"]
-
-    S2Data["packed/train_sft_stage2.jsonl (4,560 rows: 2A Image + 2B Video + 40% S1 Replay)"]
-    S2["Stage 2 Multimodal SFT — Resume S1 LoRA (lr=1e-4, 2 ep, 24f .mp4, H100)"]
-    Merge["LoRA Merge & Unload -> Standalone bf16 SFT Checkpoint (pi_ref)"]
-    E2["Frozen Eval #2 (Exit Gate: visual lift + cut-sync <= 250ms)"]
-
-    S3Data["packed/rl_pool_stage3.jsonl (1,499 unlabeled Text/Image/Video prompts)"]
-    S3["Stage 3 Audio-Reward GRPO — Fresh RL LoRA on Merged SFT (G=6, beta=0.04, H100)"]
-    E3["Frozen Eval #3 (Final Benchmark + 3-Gram Diversity Anti-Collapse Check)"]
-    Hub["Publish Merged TuneLM V2 Checkpoint to Private HF Hub"]
-
-    Base --> E0
-    Base --> S1
-    S1Data --> S1
-    S1 --> E1
-    S1 -->|"final_adapter"| S2
-    S2Data --> S2
-    S2 --> Merge
-    Merge --> E2
-    Merge -->|"merged_model (pi_ref)"| S3
-    S3Data --> S3
-    S3 --> E3
-    E3 --> Hub
-```
+![TuneLM V2 Three-Stage Gemma 4 12B Post-Training Architecture](diagrams/05_posttraining_overview.drawio.svg)
 
 ### Code & Configuration Map
 
@@ -118,23 +89,9 @@ Every media path inside `packed/*.jsonl` uses canonical `samples/<stage_id>/medi
 | `rl_pool_stage3.jsonl` | **1,499** | `750` Text + `449` Image + `300` Video *(unlabeled, strictly disjoint)* | `449` JPEGs, `300` `.mp4` + 1fps frames | Stage 3 GRPO |
 | `eval_frozen.jsonl` | **200** | `50` Text + `30` Edit + `60` Image + `60` Video *(artist/seed connected-component isolated; `68` siblings locked out)* | `60` JPEGs, `60` `.mp4` + 1fps frames | All 4 Frozen Evals |
 
-### 3.2 Input → Gemma 4 Chat Template → Output Flow
+### 3.2 Input → Gemma 4 Chat Template, LoRA Injection & Loss Masking
 
-```mermaid
-flowchart LR
-    Row["StudentExample JSONL Row (messages, images, video_path, video_frames, scene_cuts)"]
-    Fmt["example_to_gemma4_messages()"]
-    Strip["Strip literal <image>/<video> text prefix & attach structured media parts first"]
-    MapThink["Map assistant thinking -> reasoning_content (Gemma 4 jinja key)"]
-    Tmpl["processor.apply_chat_template(enable_thinking=True)"]
-    Tok["input_ids, attention_mask, pixel_values / video tensors, mm_token_type_ids"]
-    Mask["Gemma4MultimodalCollator: labels[:last_model_turn] = -100, pad/media = -100"]
-
-    Row --> Fmt
-    Fmt --> Strip --> Tmpl
-    Fmt --> MapThink --> Tmpl
-    Tmpl --> Tok --> Mask
-```
+![Gemma 4 12B LoRA Layer Injection & Multi-Turn Loss Masking](diagrams/06_lora_and_loss_masking.drawio.svg)
 
 **Critical Gemma 4 Template Invariants (verified live against `google/gemma-4-12B-it/chat_template.jinja`):**
 1. **`thinking` → `reasoning_content`:** Gemma 4's official template checks `message.get('reasoning') or message.get('reasoning_content')` — it ignores a field named `thinking`. [`example_to_gemma4_messages()`](../src/tunelm/train/formatting.py) maps `thinking` → `reasoning_content`, producing exact `<|channel>thought\n{thinking}\n<channel|>{strudel_code}<turn|>\n` blocks.
@@ -219,23 +176,7 @@ Unlike SFT (which mimics teacher transcripts token-by-token), **Stage 3 GRPO** l
 
 ### 5.1 Single GRPO Step Execution Flow
 
-```mermaid
-sequenceDiagram
-    participant Policy as Gemma 4 12B Policy (Merged S2 + Fresh RL LoRA)
-    participant Ref as Frozen S2 Reference (pi_ref)
-    participant CPU as Phase 1: 6x Parallel CPU Node Workers
-    participant GPU as Phase 2: Main-Thread VRAM-Safe Neural Scorers
-    participant Opt as TRL GRPOTrainer Optimizer
-
-    Policy->>Policy: Sample G=6 rollouts per prompt (T=1.0, top_p=0.95, top_k=64)
-    Policy->>CPU: Dispatch 6 completions (thought + Strudel JS)
-    CPU->>CPU: Parse -> Guardrails -> AST/Catalog -> Superdough 12-20s WAV -> DSP Cut-Sync & Form
-    CPU-->>GPU: Pass valid healthy WAVs (broken/leak=0.0, silent/clip=0.05)
-    GPU->>GPU: CLAP (CPU) + Audiobox Aesthetics + 6-Frame EmbeddingGemma-2 (swap to CUDA once, then offload CPU)
-    GPU-->>Opt: Scalar rewards R_1 ... R_6 in [0, 1]
-    Opt->>Ref: Compute per-token KL(pi_theta || pi_ref)
-    Opt->>Opt: Group-normalize advantages A_i -> Clipped GRPO loss -> LoRA update
-```
+![Stage 3 Audio-Reward GRPO — Two-Phase Verification & Policy Update](diagrams/07_grpo_audio_reward_loop.drawio.svg)
 
 ### 5.2 GRPO Mathematical Objective
 
@@ -289,6 +230,8 @@ where $\gamma_{\text{think}} = 1.0$ if a non-empty `<|channel>thought>` block wa
 ---
 
 ## 6. Frozen 200-Sample Benchmark Evaluation (`frozen_eval.py`)
+
+![TuneLM V2 Frozen 200-Sample Multimodal Benchmark Harness](diagrams/08_frozen_eval_harness.drawio.svg)
 
 Every checkpoint (`base_gemma4_12b_it` → `sft_stage1` → `sft_stage2` → `grpo_stage3`) is evaluated identically on `packed/eval_frozen.jsonl` (`50` text, `30` edit, `60` image, `60` video) with ground-truth references in `packed/eval_frozen_references.jsonl`:
 
