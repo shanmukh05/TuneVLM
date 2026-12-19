@@ -212,8 +212,41 @@ def _build_musicprefs_score_image() -> modal.Image:
     return img
 
 
+def _build_vllm_image() -> modal.Image:
+    """Clean production vLLM image for Gemma 4 12B offline batch eval and future online deployment.
+
+    Isolated from `train_image` and `musicprefs_score_image` so `vllm` has zero NumPy/PyArrow/CLAP conflicts.
+    """
+    img = (
+        modal.Image.from_registry("nvidia/cuda:12.6.2-cudnn-devel-ubuntu22.04", add_python="3.12")
+        .apt_install("git", "ca-certificates", "libgl1", "libglib2.0-0")
+        .pip_install(
+            "vllm",
+            "transformers>=5.10.0",
+            "huggingface_hub>=0.28.0",
+            "pillow>=10.4.0",
+            "pyyaml>=6.0.2",
+            "pydantic>=2.9.0",
+            "numpy",
+        )
+    )
+    if modal.is_local():
+        img = (
+            img.add_local_dir(str(REPO_ROOT / "configs"), "/app/configs")
+            .add_local_python_source("tunevlm")
+        )
+        prompts_csv = REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
+        if prompts_csv.is_file():
+            img = img.add_local_file(
+                str(prompts_csv),
+                "/app/datasets/v1/audio-benchmarks/musicprefs/prompts.csv",
+            )
+    return img
+
+
 train_image = _attach_local_sources(_build_base_train_image())
 musicprefs_score_image = _build_musicprefs_score_image()
+vllm_image = _build_vllm_image()
 
 
 @app.function(
@@ -595,11 +628,186 @@ def run_musicprefs_score_remote(
     return res
 
 
+def _resolve_modal_model_and_adapter(
+    model_path: str | None,
+    adapter_path: str | None,
+    *,
+    is_provider: bool = False,
+) -> tuple[str | None, str | None]:
+    resolved_adapter = adapter_path
+    if resolved_adapter and not Path(resolved_adapter).is_absolute():
+        resolved_adapter = str(Path("/vol/tunelm-v2-data/checkpoints") / resolved_adapter)
+    resolved_model = model_path
+    if (
+        not is_provider
+        and resolved_model
+        and not resolved_model.startswith("google/")
+        and not Path(resolved_model).is_absolute()
+    ):
+        cand = Path("/vol/tunelm-v2-data/checkpoints") / resolved_model
+        if cand.exists():
+            resolved_model = str(cand)
+    return resolved_model, resolved_adapter
+
+
+@app.function(
+    image=vllm_image,
+    gpu="A100-80GB",
+    cpu=8,
+    memory=49152,
+    timeout=3600 * 2,
+    volumes=VOLUMES,
+    env={**COMMON_ENV, "VLLM_WORKER_MULTIPROC_METHOD": "spawn"},
+    secrets=SECRETS,
+)
+def run_vllm_eval_gen_remote(
+    run_name: str,
+    model_path: str | None = None,
+    adapter_path: str | None = None,
+    modalities: str = "text,edit,image,video",
+    limit: int | None = None,
+) -> dict:
+    from tunevlm.eval.vllm_engine import generate_frozen_with_vllm
+    from tunevlm.train.config import load_train_config
+
+    data_vol.reload()
+    cfg = load_train_config("eval_frozen")
+    mods = [m.strip() for m in modalities.split(",") if m.strip()]
+    resolved_model, resolved_adapter = _resolve_modal_model_and_adapter(model_path, adapter_path)
+    res = generate_frozen_with_vllm(
+        cfg,
+        run_name=run_name,
+        model_path=resolved_model,
+        adapter_path=resolved_adapter,
+        modalities=mods,
+        limit=limit,
+        on_model_loaded=hf_vol.commit,
+        on_progress_save=data_vol.commit,
+    )
+    data_vol.commit()
+    hf_vol.commit()
+    return res
+
+
+@app.function(
+    image=train_image,
+    gpu="L4",
+    cpu=10,
+    memory=32768,
+    timeout=3600 * 2,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_score_frozen_remote(
+    run_name: str,
+    model_path: str | None = None,
+    adapter_path: str | None = None,
+    modalities: str = "text,edit,image,video",
+    limit: int | None = None,
+    neural_scorers: bool = True,
+    extra_metadata: dict | None = None,
+) -> dict:
+    from tunevlm.eval.frozen_eval import score_frozen_from_cache
+    from tunevlm.train.config import load_train_config
+
+    data_vol.reload()
+    cfg = load_train_config("eval_frozen")
+    mods = [m.strip() for m in modalities.split(",") if m.strip()]
+    resolved_model, resolved_adapter = _resolve_modal_model_and_adapter(model_path, adapter_path)
+    res = score_frozen_from_cache(
+        cfg,
+        run_name=run_name,
+        model_path=resolved_model,
+        adapter_path=resolved_adapter,
+        modalities=mods,
+        limit=limit,
+        use_neural_scorers=neural_scorers,
+        extra_metadata=extra_metadata,
+    )
+    data_vol.commit()
+    hf_vol.commit()
+    strudel_vol.commit()
+    return res
+
+
+@app.function(
+    image=vllm_image,
+    gpu="A100-80GB",
+    cpu=8,
+    memory=49152,
+    timeout=3600 * 1,
+    volumes=VOLUMES,
+    env={**COMMON_ENV, "VLLM_WORKER_MULTIPROC_METHOD": "spawn"},
+    secrets=SECRETS,
+)
+def run_vllm_musicprefs_gen_remote(
+    run_name: str,
+    model_path: str | None = None,
+    adapter_path: str | None = None,
+    limit: int | None = None,
+) -> dict:
+    from tunevlm.eval.musicprefs_eval import DEFAULT_PROMPTS_CSV
+    from tunevlm.eval.vllm_engine import generate_musicprefs_with_vllm
+    from tunevlm.train.config import load_train_config
+
+    data_vol.reload()
+    cfg = load_train_config("eval_frozen")
+    resolved_model, resolved_adapter = _resolve_modal_model_and_adapter(model_path, adapter_path)
+    raw_out = Path("/vol/tunelm-v2-data/musicprefs/audio") / f"{run_name}_raw_vllm.jsonl"
+    res = generate_musicprefs_with_vllm(
+        cfg,
+        run_name=run_name,
+        prompts_csv=Path("/app") / DEFAULT_PROMPTS_CSV,
+        raw_out_path=raw_out,
+        model_path=resolved_model,
+        adapter_path=resolved_adapter,
+        limit=limit,
+        on_model_loaded=hf_vol.commit,
+    )
+    data_vol.commit()
+    hf_vol.commit()
+    return res
+
+
+@app.function(
+    image=train_image,
+    cpu=10,
+    memory=16384,
+    timeout=3600 * 1,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_render_musicprefs_remote(
+    run_name: str,
+    seconds: float = 10.0,
+) -> dict:
+    from tunevlm.eval.musicprefs_eval import render_musicprefs_from_raw
+    from tunevlm.train.config import load_train_config
+
+    data_vol.reload()
+    cfg = load_train_config("eval_frozen")
+    raw_out = Path("/vol/tunelm-v2-data/musicprefs/audio") / f"{run_name}_raw_vllm.jsonl"
+    audio_dir = Path("/vol/tunelm-v2-data/musicprefs/audio") / run_name
+    res = render_musicprefs_from_raw(
+        cfg,
+        run_name=run_name,
+        raw_jsonl_path=raw_out,
+        audio_out_dir=audio_dir,
+        seconds=seconds,
+    )
+    data_vol.commit()
+    strudel_vol.commit()
+    return res
+
+
 @app.local_entrypoint()
 def eval_frozen(
     run_name: str = "base_gemma4_12b_it",
     model_path: str = "",
     adapter_path: str = "",
+    engine: str = "vllm",
     provider: str = "",
     with_docs: bool = False,
     thinking_level: str = "",
@@ -622,6 +830,23 @@ def eval_frozen(
             limit=limit or None,
             neural_scorers=neural_scorers,
         )
+    elif engine == "vllm":
+        gen_meta = run_vllm_eval_gen_remote.remote(
+            run_name=run_name,
+            model_path=model_path or None,
+            adapter_path=adapter_path or None,
+            modalities=modalities,
+            limit=limit or None,
+        )
+        res = run_score_frozen_remote.remote(
+            run_name=run_name,
+            model_path=model_path or None,
+            adapter_path=adapter_path or None,
+            modalities=modalities,
+            limit=limit or None,
+            neural_scorers=neural_scorers,
+            extra_metadata={"engine": "vllm", "vllm_gen_stats": gen_meta},
+        )
     else:
         res = run_eval_remote.remote(
             run_name=run_name,
@@ -639,6 +864,7 @@ def eval_musicprefs(
     run_name: str = "tunevlm_base_gemma4_12b",
     model_path: str = "",
     adapter_path: str = "",
+    engine: str = "vllm",
     provider: str = "",
     with_docs: bool = False,
     thinking_level: str = "",
@@ -651,18 +877,30 @@ def eval_musicprefs(
 ) -> None:
     out: dict = {}
     if not skip_generate:
-        out["generation"] = run_musicprefs_gen_remote.remote(
-            run_name=run_name,
-            model_path=model_path or None,
-            adapter_path=adapter_path or None,
-            provider=provider or None,
-            with_docs=with_docs,
-            thinking_level=thinking_level or None,
-            seconds=seconds,
-            attempts=attempts,
-            concurrency=concurrency,
-            limit=limit or None,
-        )
+        if not provider and engine == "vllm":
+            out["vllm_generation"] = run_vllm_musicprefs_gen_remote.remote(
+                run_name=run_name,
+                model_path=model_path or None,
+                adapter_path=adapter_path or None,
+                limit=limit or None,
+            )
+            out["rendering"] = run_render_musicprefs_remote.remote(
+                run_name=run_name,
+                seconds=seconds,
+            )
+        else:
+            out["generation"] = run_musicprefs_gen_remote.remote(
+                run_name=run_name,
+                model_path=model_path or None,
+                adapter_path=adapter_path or None,
+                provider=provider or None,
+                with_docs=with_docs,
+                thinking_level=thinking_level or None,
+                seconds=seconds,
+                attempts=attempts,
+                concurrency=concurrency,
+                limit=limit or None,
+            )
     if not skip_score:
         out["leaderboard"] = run_musicprefs_score_remote.remote(
             run_name=run_name,

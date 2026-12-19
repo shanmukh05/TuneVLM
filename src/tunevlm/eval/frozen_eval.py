@@ -554,3 +554,76 @@ def run_frozen_eval(
         use_neural_scorers=use_neural_scorers,
         archive_to_hf=(limit is None),
     )
+
+
+def score_frozen_from_cache(
+    cfg: dict[str, Any],
+    *,
+    run_name: str,
+    model_path: str | None = None,
+    adapter_path: str | None = None,
+    modalities: list[str] | None = None,
+    limit: int | None = None,
+    use_neural_scorers: bool | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Render & score pre-generated `raw_generations.jsonl` (e.g. from vLLM) without loading the 12B LLM."""
+    data_root = Path(cfg["paths"]["data_root"])
+    ecfg = cfg["eval"]
+
+    eval_jsonl = data_root / cfg["eval_file"]
+    ref_jsonl = data_root / cfg["references_file"]
+    if not eval_jsonl.is_file():
+        raise FileNotFoundError(f"Missing frozen eval split: {eval_jsonl}")
+
+    mods = modalities or list(ecfg.get("modalities", ["text", "edit", "image", "video"]))
+    rows = load_packed_jsonl(eval_jsonl, modalities=mods, limit=limit)
+    refs_by_id: dict[str, dict[str, Any]] = {}
+    if ref_jsonl.is_file():
+        for r in load_packed_jsonl(ref_jsonl):
+            refs_by_id[str(r["example_id"])] = r
+
+    out_dir = Path(cfg["paths"]["results_dir"]) / run_name
+    raw_cache_path = out_dir / "raw_generations.jsonl"
+    if not raw_cache_path.is_file():
+        raise FileNotFoundError(f"Missing cached raw generations: {raw_cache_path}")
+
+    cached_by_id: dict[str, dict[str, Any]] = {}
+    for line in raw_cache_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("example_id"):
+            cached_by_id[str(rec["example_id"])] = rec
+
+    generations: list[dict[str, Any]] = []
+    missing = 0
+    for row in rows:
+        ex_id = str(row["example_id"])
+        rec = cached_by_id.get(ex_id)
+        if rec is None:
+            missing += 1
+            rec = {"raw_output": "", "thinking": "", "strudel_code": ""}
+        generations.append(
+            {
+                "row": row,
+                "ref": refs_by_id.get(ex_id, {}),
+                "raw_output": rec.get("raw_output", ""),
+                "thinking": rec.get("thinking", ""),
+                "strudel_code": rec.get("strudel_code", ""),
+            }
+        )
+    if missing:
+        print(f"[eval-score] Warning: {missing}/{len(rows)} rows missing in {raw_cache_path}", flush=True)
+
+    return score_and_finalize_frozen_eval(
+        cfg,
+        run_name=run_name,
+        model_label=model_path or cfg["model"]["base_model_id"],
+        generations=generations,
+        out_dir=out_dir,
+        adapter_path=adapter_path,
+        use_neural_scorers=use_neural_scorers,
+        extra_metadata=extra_metadata,
+        archive_to_hf=(limit is None),
+    )

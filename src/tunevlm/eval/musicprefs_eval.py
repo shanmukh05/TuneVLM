@@ -447,6 +447,83 @@ def generate_musicprefs_audio(
     return gen_summary
 
 
+def render_musicprefs_from_raw(
+    cfg: dict[str, Any],
+    *,
+    run_name: str,
+    raw_jsonl_path: Path,
+    audio_out_dir: Path,
+    seconds: float = 10.0,
+) -> dict[str, Any]:
+    """Render WAVs via parallel Node Superdough from pre-generated vLLM MusicPrefs JSONL."""
+    if not raw_jsonl_path.is_file():
+        raise FileNotFoundError(f"Missing MusicPrefs raw generations JSONL: {raw_jsonl_path}")
+
+    items: dict[str, dict[str, Any]] = {}
+    for line in raw_jsonl_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("prompt_id"):
+            items[str(rec["prompt_id"])] = rec
+
+    audio_out_dir.mkdir(parents=True, exist_ok=True)
+    existing = _collect_audio_files(audio_out_dir)
+    pending = [rec for pid, rec in sorted(items.items()) if pid not in existing]
+    render_seconds = max(float(seconds) + 4.0, 20.0)
+    asset_cache = Path(cfg["paths"]["strudel_asset_cache"])
+    ecfg = cfg.get("eval", {})
+    render_timeout = float(ecfg.get("render_timeout_sec", 90.0))
+    render_workers = max(1, int(ecfg.get("render_workers", 6)))
+
+    def _render_one(rec: dict[str, Any]) -> dict[str, Any]:
+        pid = str(rec["prompt_id"])
+        wav_path = audio_out_dir / f"{pid}.wav"
+        r_res = render_strudel_wav(
+            str(rec.get("strudel_code") or ""),
+            wav_path,
+            asset_cache,
+            seconds=render_seconds,
+            timeout_sec=render_timeout,
+        )
+        ok = bool(r_res.valid and wav_path.is_file())
+        if not ok and wav_path.is_file():
+            wav_path.unlink(missing_ok=True)
+        return {
+            **rec,
+            "compile_valid": bool(r_res.verification and r_res.verification.valid),
+            "render_valid": ok,
+            "render_error": r_res.error,
+            "wav_path": str(wav_path) if ok else None,
+        }
+
+    if pending:
+        print(
+            f"[musicprefs-render] Rendering {len(pending)}/{len(items)} clips ({render_workers} Node workers)...",
+            flush=True,
+        )
+        gen_log = audio_out_dir.parent / f"{run_name}_generations.jsonl"
+        with gen_log.open("a", encoding="utf-8") as fh:
+            with ThreadPoolExecutor(max_workers=render_workers) as pool:
+                for res in pool.map(_render_one, pending):
+                    fh.write(json.dumps(res, ensure_ascii=False) + "\n")
+
+    final_clips = _collect_audio_files(audio_out_dir)
+    rendered = sum(1 for pid in items if pid in final_clips)
+    gen_summary = {
+        "run_name": run_name,
+        "engine": "vllm",
+        "total_prompts": len(items),
+        "rendered_clips": rendered,
+        "render_rate": round(rendered / max(1, len(items)), 4),
+        "audio_out_dir": str(audio_out_dir),
+    }
+    (audio_out_dir.parent / f"{run_name}_generation_summary.json").write_text(
+        json.dumps(gen_summary, indent=2) + "\n", encoding="utf-8"
+    )
+    return gen_summary
+
+
 class _V1MusicPrefsEmbedders:
     """Lazy-loading exact V1 protocol embedders (FADtk VGGish+CLAP, MERT-v1-330M, Audiobox Aesthetics)."""
 

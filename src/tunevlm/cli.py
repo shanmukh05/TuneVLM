@@ -474,6 +474,8 @@ def _cmd_eval_frozen(args: argparse.Namespace) -> None:
         ]
         if args.provider:
             cmd.extend(["--provider", args.provider])
+        else:
+            cmd.extend(["--engine", args.engine])
         if args.model:
             cmd.extend(["--model-path", args.model])
         if args.adapter:
@@ -546,6 +548,8 @@ def _cmd_eval_musicprefs(args: argparse.Namespace) -> None:
         ]
         if args.provider:
             cmd.extend(["--provider", args.provider])
+        else:
+            cmd.extend(["--engine", args.engine])
         if args.model:
             cmd.extend(["--model-path", args.model])
         if args.adapter:
@@ -874,6 +878,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Evaluate an external commercial/API model instead of a local Gemma 4 checkpoint",
     )
+    ef.add_argument(
+        "--engine",
+        choices=["vllm", "hf"],
+        default="vllm",
+        help="Inference engine for Gemma 4 / TuneVLM checkpoints on Modal (default: vllm, 10-15x faster)",
+    )
     ef.add_argument("--model", default=None, help="Checkpoint path OR provider model ID (e.g. gemini-4-hydrogen)")
     ef.add_argument("--adapter", default=None, help="Optional LoRA adapter path/subdir (Gemma 4 mode)")
     ef.add_argument(
@@ -898,6 +908,12 @@ def build_parser() -> argparse.ArgumentParser:
     em.add_argument("--run-name", required=True, help="System name on leaderboard (e.g. tunevlm_stage2_sft)")
     em.add_argument("--data-root", type=Path, default=None)
     em.add_argument("--provider", choices=["gemini", "openai", "anthropic", "openrouter"], default=None)
+    em.add_argument(
+        "--engine",
+        choices=["vllm", "hf"],
+        default="vllm",
+        help="Inference engine for Gemma 4 / TuneVLM checkpoints on Modal (default: vllm, 10-15x faster)",
+    )
     em.add_argument("--model", default=None, help="Checkpoint path OR provider model ID")
     em.add_argument("--adapter", default=None, help="Optional LoRA adapter path/subdir (Gemma 4 mode)")
     em.add_argument("--with-docs", action="store_true", help="Inject Strudel docs (provider mode)")
