@@ -299,53 +299,77 @@ def generate_musicprefs_audio(
                 on_model_loaded()
             model.eval()
 
-            max_new_tokens = int(ecfg.get("max_new_tokens", 4096))
+            max_new_tokens = int(ecfg.get("max_new_tokens", 3072))
+            bs = max(1, int(ecfg.get("batch_size", 8)))
             temp = float(ecfg.get("temperature", 0.6))
             top_p = float(ecfg.get("top_p", 0.95))
             top_k = int(ecfg.get("top_k", 64))
             enable_thinking = bool(cfg["model"].get("enable_thinking", True))
 
+            if hasattr(processor, "tokenizer") and processor.tokenizer is not None:
+                processor.tokenizer.padding_side = "left"
+                if processor.tokenizer.pad_token_id is None and processor.tokenizer.eos_token_id is not None:
+                    processor.tokenizer.pad_token_id = processor.tokenizer.eos_token_id
+
             print(
-                f"[musicprefs-gen] Gemma 4 inference on {len(pending)} pending / {len(prompts)} prompts "
-                f"(attempts={attempts})...",
+                f"[musicprefs-gen] Gemma 4 batched inference on {len(pending)} pending / {len(prompts)} prompts "
+                f"(bs={bs}, max_new_tokens={max_new_tokens}, attempts={attempts})...",
                 flush=True,
             )
 
-            def _generate_one_gemma(prompt_text: str, *, attempt_idx: int) -> tuple[str, str]:
-                msgs = [
-                    {"role": "system", "content": [{"type": "text", "text": system_prompt}]},
-                    {"role": "user", "content": [{"type": "text", "text": prompt_text}]},
+            def _generate_batch_gemma(batch_items: list[tuple[str, str]], *, attempt_idx: int) -> list[tuple[str, str]]:
+                msgs_list = [
+                    [
+                        {"role": "system", "content": [{"type": "text", "text": system_prompt}]},
+                        {"role": "user", "content": [{"type": "text", "text": ptxt}]},
+                    ]
+                    for _, ptxt in batch_items
                 ]
-                inputs = processor.apply_chat_template(
-                    msgs,
-                    tokenize=True,
-                    return_dict=True,
-                    return_tensors="pt",
-                    add_generation_prompt=True,
-                    enable_thinking=enable_thinking,
-                ).to(model.device)
+                if len(msgs_list) == 1:
+                    inputs = processor.apply_chat_template(
+                        msgs_list[0],
+                        tokenize=True,
+                        return_dict=True,
+                        return_tensors="pt",
+                        add_generation_prompt=True,
+                        enable_thinking=enable_thinking,
+                    ).to(model.device)
+                else:
+                    inputs = processor.apply_chat_template(
+                        msgs_list,
+                        tokenize=True,
+                        padding=True,
+                        return_dict=True,
+                        return_tensors="pt",
+                        add_generation_prompt=True,
+                        enable_thinking=enable_thinking,
+                    ).to(model.device)
                 in_len = int(inputs["input_ids"].shape[-1])
                 cur_temp = temp if attempt_idx == 1 else max(0.4, temp)
                 gen_kwargs: dict[str, Any] = {
                     "max_new_tokens": max_new_tokens,
                     "do_sample": cur_temp > 0,
+                    "use_cache": True,
                 }
                 if cur_temp > 0:
                     gen_kwargs.update({"temperature": cur_temp, "top_p": top_p, "top_k": top_k})
-                with torch.no_grad():
+                with torch.inference_mode():
                     out_ids = model.generate(**inputs, **gen_kwargs)
-                raw = processor.decode(out_ids[0][in_len:], skip_special_tokens=False)
-                return parse_gemma4_output(raw)
+                return [
+                    parse_gemma4_output(processor.decode(out_ids[i][in_len:], skip_special_tokens=False))
+                    for i in range(len(batch_items))
+                ]
 
-            # Generate first pass for all pending prompts on GPU
+            # Generate first pass for all pending prompts on GPU in left-padded batches
             first_pass: list[dict[str, Any]] = []
-            for idx, (pid, prompt_text) in enumerate(pending, 1):
-                thinking, code = _generate_one_gemma(prompt_text, attempt_idx=1)
-                first_pass.append(
-                    {"prompt_id": pid, "prompt": prompt_text, "thinking": thinking, "strudel_code": code, "attempt": 1}
-                )
-                if idx % 20 == 0 or idx == len(pending):
-                    print(f"[musicprefs-gen] Generated {idx}/{len(pending)}", flush=True)
+            for start in range(0, len(pending), bs):
+                chunk = pending[start : start + bs]
+                parsed_chunk = _generate_batch_gemma(chunk, attempt_idx=1)
+                for (pid, prompt_text), (thinking, code) in zip(chunk, parsed_chunk, strict=True):
+                    first_pass.append(
+                        {"prompt_id": pid, "prompt": prompt_text, "thinking": thinking, "strudel_code": code, "attempt": 1}
+                    )
+                print(f"[musicprefs-gen] Generated {len(first_pass)}/{len(pending)}", flush=True)
 
             # Parallel Node Superdough rendering
             def _render_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -378,17 +402,21 @@ def generate_musicprefs_audio(
                     break
                 print(f"[musicprefs-gen] Retry pass {retry_idx}/{attempts} on {len(failed)} failed clips...", flush=True)
                 retry_items = []
-                for item in failed:
-                    thinking, code = _generate_one_gemma(item["prompt"], attempt_idx=retry_idx)
-                    retry_items.append(
-                        {
-                            "prompt_id": item["prompt_id"],
-                            "prompt": item["prompt"],
-                            "thinking": thinking,
-                            "strudel_code": code,
-                            "attempt": retry_idx,
-                        }
+                for start in range(0, len(failed), bs):
+                    fchunk = failed[start : start + bs]
+                    parsed_chunk = _generate_batch_gemma(
+                        [(it["prompt_id"], it["prompt"]) for it in fchunk], attempt_idx=retry_idx
                     )
+                    for item, (thinking, code) in zip(fchunk, parsed_chunk, strict=True):
+                        retry_items.append(
+                            {
+                                "prompt_id": item["prompt_id"],
+                                "prompt": item["prompt"],
+                                "thinking": thinking,
+                                "strudel_code": code,
+                                "attempt": retry_idx,
+                            }
+                        )
                 with ThreadPoolExecutor(max_workers=render_workers) as pool:
                     for r in pool.map(_render_item, retry_items):
                         results_map[r["prompt_id"]] = r

@@ -8,6 +8,7 @@ import re
 import shutil
 import statistics
 import tempfile
+import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -308,6 +309,7 @@ def run_frozen_eval(
     use_neural_scorers: bool | None = None,
     dry_run: bool = False,
     on_model_loaded: Callable[[], None] | None = None,
+    on_progress_save: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Evaluate a checkpoint on `packed/eval_frozen.jsonl` against `packed/eval_frozen_references.jsonl`."""
     data_root = Path(cfg["paths"]["data_root"])
@@ -374,58 +376,164 @@ def run_frozen_eval(
         on_model_loaded()
     model.eval()
 
-    # 1. Generate Strudel scripts sequentially on GPU
-    generations: list[dict[str, Any]] = []
-    max_new_tokens = int(ecfg.get("max_new_tokens", 4096))
+    # 1. Left-padded batched GPU generation grouped by modality (resumable via raw_generations.jsonl)
+    raw_cache_path = out_dir / "raw_generations.jsonl"
+    cached_by_id: dict[str, dict[str, Any]] = {}
+    if raw_cache_path.is_file():
+        for line in raw_cache_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if rec.get("example_id"):
+                cached_by_id[str(rec["example_id"])] = rec
+
+    pending_rows = [r for r in rows if str(r["example_id"]) not in cached_by_id]
+    max_new_tokens = int(ecfg.get("max_new_tokens", 3072))
+    text_bs = max(1, int(ecfg.get("batch_size", 8)))
+    video_bs = max(1, int(ecfg.get("video_batch_size", 4)))
     do_sample = bool(ecfg.get("do_sample", True))
     temp = float(ecfg.get("temperature", 0.6))
     top_p = float(ecfg.get("top_p", 0.95))
     top_k = int(ecfg.get("top_k", 64))
     enable_thinking = bool(cfg["model"].get("enable_thinking", True))
 
-    print(f"[eval] Running Gemma 4 inference on {len(rows)} frozen benchmark samples ({mod_counts})...")
-    for idx, row in enumerate(rows, 1):
-        msgs = example_to_gemma4_messages(
-            row,
-            data_root=data_root,
-            system_prompt=cfg.get("system_prompt", ""),
-            prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
-            max_video_frames=int(vcfg.get("max_frames", 24)),
-            include_target_assistant=False,
-            hf_dataset_repo=hf_repo,
-        )
-        inputs = processor.apply_chat_template(
-            msgs,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-            add_generation_prompt=True,
-            enable_thinking=enable_thinking,
-        ).to(model.device)
-        in_len = int(inputs["input_ids"].shape[-1])
+    if hasattr(processor, "tokenizer") and processor.tokenizer is not None:
+        processor.tokenizer.padding_side = "left"
+        if processor.tokenizer.pad_token_id is None and processor.tokenizer.eos_token_id is not None:
+            processor.tokenizer.pad_token_id = processor.tokenizer.eos_token_id
 
-        gen_kwargs: dict[str, Any] = {"max_new_tokens": max_new_tokens, "do_sample": do_sample}
-        if do_sample and temp > 0:
-            gen_kwargs.update({"temperature": temp, "top_p": top_p, "top_k": top_k})
+    gen_kwargs: dict[str, Any] = {
+        "max_new_tokens": max_new_tokens,
+        "do_sample": do_sample and temp > 0,
+        "use_cache": True,
+    }
+    if gen_kwargs["do_sample"]:
+        gen_kwargs.update({"temperature": temp, "top_p": top_p, "top_k": top_k})
+
+    def _run_batch(batch_rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str, int]]:
+        msgs_list = [
+            example_to_gemma4_messages(
+                r,
+                data_root=data_root,
+                system_prompt=cfg.get("system_prompt", ""),
+                prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
+                max_video_frames=int(vcfg.get("max_frames", 24)),
+                include_target_assistant=False,
+                hf_dataset_repo=hf_repo,
+            )
+            for r in batch_rows
+        ]
+        if len(msgs_list) == 1:
+            inputs = processor.apply_chat_template(
+                msgs_list[0],
+                tokenize=True,
+                return_dict=True,
+                return_tensors="pt",
+                add_generation_prompt=True,
+                enable_thinking=enable_thinking,
+            ).to(model.device)
         else:
-            gen_kwargs["do_sample"] = False
+            inputs = processor.apply_chat_template(
+                msgs_list,
+                tokenize=True,
+                padding=True,
+                return_dict=True,
+                return_tensors="pt",
+                add_generation_prompt=True,
+                enable_thinking=enable_thinking,
+            ).to(model.device)
 
-        with torch.no_grad():
+        in_len = int(inputs["input_ids"].shape[-1])
+        with torch.inference_mode():
             out_ids = model.generate(**inputs, **gen_kwargs)
 
-        raw_out = processor.decode(out_ids[0][in_len:], skip_special_tokens=False)
-        thinking, code = parse_gemma4_output(raw_out)
+        out_pairs: list[tuple[dict[str, Any], str, int]] = []
+        for i, r in enumerate(batch_rows):
+            new_toks = out_ids[i][in_len:]
+            raw_out = processor.decode(new_toks, skip_special_tokens=False)
+            out_pairs.append((r, raw_out, int(new_toks.numel())))
+        return out_pairs
+
+    def _run_batch_safe(batch_rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str, int]]:
+        try:
+            return _run_batch(batch_rows)
+        except Exception as exc:
+            if len(batch_rows) == 1:
+                raise
+            print(
+                f"[eval] Batch of {len(batch_rows)} failed ({type(exc).__name__}: {exc}); splitting...",
+                flush=True,
+            )
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            mid = len(batch_rows) // 2
+            return _run_batch_safe(batch_rows[:mid]) + _run_batch_safe(batch_rows[mid:])
+
+    print(
+        f"[eval] Running Gemma 4 inference on {len(rows)} frozen benchmark samples "
+        f"({mod_counts}, {len(cached_by_id)} cached, {len(pending_rows)} pending, "
+        f"bs={text_bs}/video_bs={video_bs}, max_new_tokens={max_new_tokens})...",
+        flush=True,
+    )
+
+    if pending_rows:
+        # Group pending rows by modality for homogeneous left-padded batching
+        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in pending_rows:
+            grouped[str(r.get("modality", "text"))].append(r)
+
+        completed = len(cached_by_id)
+        since_commit = 0
+        with raw_cache_path.open("a", encoding="utf-8") as cache_fh:
+            for mod_name in ("text", "edit", "image", "video"):
+                mod_rows = grouped.get(mod_name, [])
+                if not mod_rows:
+                    continue
+                bs = video_bs if mod_name == "video" else text_bs
+                for start in range(0, len(mod_rows), bs):
+                    chunk = mod_rows[start : start + bs]
+                    t0 = time.perf_counter()
+                    pairs = _run_batch_safe(chunk)
+                    dt = max(time.perf_counter() - t0, 1e-3)
+                    tot_toks = sum(nt for _, _, nt in pairs)
+                    for r, raw_out, nt in pairs:
+                        thinking, code = parse_gemma4_output(raw_out)
+                        rec = {
+                            "example_id": str(r["example_id"]),
+                            "modality": mod_name,
+                            "raw_output": raw_out,
+                            "thinking": thinking,
+                            "strudel_code": code,
+                            "new_tokens": nt,
+                        }
+                        cached_by_id[rec["example_id"]] = rec
+                        cache_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                    cache_fh.flush()
+                    completed += len(pairs)
+                    since_commit += len(pairs)
+                    print(
+                        f"[eval] [{mod_name}] {completed}/{len(rows)} | batch={len(pairs)} in {dt:.1f}s "
+                        f"| avg_tok={tot_toks / len(pairs):.0f} | agg={tot_toks / dt:.1f} tok/s",
+                        flush=True,
+                    )
+                    if on_progress_save is not None and since_commit >= 40:
+                        on_progress_save()
+                        since_commit = 0
+        if on_progress_save is not None:
+            on_progress_save()
+
+    generations: list[dict[str, Any]] = []
+    for row in rows:
+        rec = cached_by_id[str(row["example_id"])]
         generations.append(
             {
                 "row": row,
                 "ref": refs_by_id.get(str(row["example_id"]), {}),
-                "raw_output": raw_out,
-                "thinking": thinking,
-                "strudel_code": code,
+                "raw_output": rec["raw_output"],
+                "thinking": rec["thinking"],
+                "strudel_code": rec["strudel_code"],
             }
         )
-        if idx % 20 == 0 or idx == len(rows):
-            print(f"[eval] Generated {idx}/{len(rows)}", flush=True)
 
     # Free LLM VRAM before loading neural audio/visual scorers
     del model

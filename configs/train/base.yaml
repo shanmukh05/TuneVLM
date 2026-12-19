@@ -37,9 +37,9 @@ wandb:
   tags: ["tunevlm", "gemma-4-12b", "strudel"]
 
 huggingface:
-  auto_push_on_complete: true          # Automatically push final checkpoint to Private HF Hub on full runs (skipped on --smoke-steps)
+  auto_push_on_complete: false         # Save all intermediate runs to Modal volumes; push ONLY final models explicitly to HF
   private: true
-  push_eval_to_dataset_repo: true      # Also archive eval_summary.json + predictions.jsonl under code2music-omni/eval_results/
+  push_eval_to_dataset_repo: false     # Keep eval summaries on Modal volume + W&B (do not push intermediate evals to HF)
 
 system_prompt: >-
   You are TuneVLM, an expert Strudel live-coding composer and audio programmer.

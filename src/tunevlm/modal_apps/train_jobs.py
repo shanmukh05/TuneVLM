@@ -380,6 +380,7 @@ def run_eval_remote(
         limit=limit,
         use_neural_scorers=neural_scorers,
         on_model_loaded=hf_vol.commit,
+        on_progress_save=data_vol.commit,
     )
     data_vol.commit()
     hf_vol.commit()
