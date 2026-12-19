@@ -23,14 +23,14 @@ TuneVLM trains one continuous capability ladder across **three sequential post-t
 | [`configs/train/sft_stage2.yaml`](../configs/train/sft_stage2.yaml) | Stage 2 Multimodal SFT hyperparameters (`eff_batch=16`, `lr=1e-4`, `max_seq_len=6144`, `merge_on_complete=true`). |
 | [`configs/train/grpo_stage3.yaml`](../configs/train/grpo_stage3.yaml) | Stage 3 Audio-Reward GRPO hyperparameters, modality reward weights, 6-frame video sim, and CPU reward offloading. |
 | [`configs/train/eval_frozen.yaml`](../configs/train/eval_frozen.yaml) | 200-sample frozen benchmark evaluation settings. |
-| [`src/tunelm/train/config.py`](../src/tunelm/train/config.py) | Deep-merges `base.yaml` + stage YAML and auto-resolves local vs. Modal `/vol/tunelm-v2-data` paths. |
-| [`src/tunelm/train/formatting.py`](../src/tunelm/train/formatting.py) | Single source of truth for media resolution, Gemma 4 chat formatting (`thinking` → `reasoning_content`), `<|channel>thought...<channel|>` parsing, and `Gemma4MultimodalCollator`. |
-| [`src/tunelm/train/sft.py`](../src/tunelm/train/sft.py) | Unified Stage 1 & 2 SFT trainer (`AutoModelForMultimodalLM` + PEFT LoRA + auto-checkpoint resume + `merge_lora_adapter()`). |
-| [`src/tunelm/train/rewards.py`](../src/tunelm/train/rewards.py) | Two-phase GRPO reward engine (parallel CPU Node Superdough rendering → sequential main-thread VRAM-safe GPU neural scoring). |
-| [`src/tunelm/train/grpo.py`](../src/tunelm/train/grpo.py) | Stage 3 `trl.GRPOTrainer` wrapper using a map-style Python dataset (zero PyArrow schema conflicts across mixed modalities). |
-| [`src/tunelm/eval/frozen_eval.py`](../src/tunelm/eval/frozen_eval.py) | Evaluates any base, LoRA, or merged checkpoint on `packed/eval_frozen.jsonl` vs. `eval_frozen_references.jsonl`. |
-| [`src/tunelm/modal_apps/train_jobs.py`](../src/tunelm/modal_apps/train_jobs.py) | Modal GPU container (`CUDA 12.6 + Python 3.12 + Node 22 + Superdough + transformers>=5.10 + trl + peft`) and remote entrypoints. |
-| [`src/tunelm/cli.py`](../src/tunelm/cli.py) | Unified CLI: `tunelm train {sft,merge,grpo}` and `tunelm eval frozen`. |
+| [`src/tunevlm/train/config.py`](../src/tunevlm/train/config.py) | Deep-merges `base.yaml` + stage YAML and auto-resolves local vs. Modal `/vol/tunelm-v2-data` paths. |
+| [`src/tunevlm/train/formatting.py`](../src/tunevlm/train/formatting.py) | Single source of truth for media resolution, Gemma 4 chat formatting (`thinking` → `reasoning_content`), `<|channel>thought...<channel|>` parsing, and `Gemma4MultimodalCollator`. |
+| [`src/tunevlm/train/sft.py`](../src/tunevlm/train/sft.py) | Unified Stage 1 & 2 SFT trainer (`AutoModelForMultimodalLM` + PEFT LoRA + auto-checkpoint resume + `merge_lora_adapter()`). |
+| [`src/tunevlm/train/rewards.py`](../src/tunevlm/train/rewards.py) | Two-phase GRPO reward engine (parallel CPU Node Superdough rendering → sequential main-thread VRAM-safe GPU neural scoring). |
+| [`src/tunevlm/train/grpo.py`](../src/tunevlm/train/grpo.py) | Stage 3 `trl.GRPOTrainer` wrapper using a map-style Python dataset (zero PyArrow schema conflicts across mixed modalities). |
+| [`src/tunevlm/eval/frozen_eval.py`](../src/tunevlm/eval/frozen_eval.py) | Evaluates any base, LoRA, or merged checkpoint on `packed/eval_frozen.jsonl` vs. `eval_frozen_references.jsonl`. |
+| [`src/tunevlm/modal_apps/train_jobs.py`](../src/tunevlm/modal_apps/train_jobs.py) | Modal GPU container (`CUDA 12.6 + Python 3.12 + Node 22 + Superdough + transformers>=5.10 + trl + peft`) and remote entrypoints. |
+| [`src/tunevlm/cli.py`](../src/tunevlm/cli.py) | Unified CLI: `tunevlm train {sft,merge,grpo}` and `tunevlm eval frozen`. |
 
 ---
 
@@ -77,7 +77,7 @@ With TuneVLM defaults (`r = 32`, `lora_alpha = 64`, `lora_dropout = 0.05`, scali
 
 ### 3.1 Packed Dataset Splits (`tensorfiend/code2music-omni/packed/`)
 
-Every media path inside `packed/*.jsonl` uses canonical `samples/<stage_id>/media/...` paths (`30,897 / 30,897` verified present on HF with `0` missing and `0` audio leaks). [`resolve_media_path()`](../src/tunelm/train/formatting.py) resolves them transparently across three environments:
+Every media path inside `packed/*.jsonl` uses canonical `samples/<stage_id>/media/...` paths (`30,897 / 30,897` verified present on HF with `0` missing and `0` audio leaks). [`resolve_media_path()`](../src/tunevlm/train/formatting.py) resolves them transparently across three environments:
 1. HF snapshot checkout (`data_root/samples/...`),
 2. Modal Volume `/vol/tunelm-v2-data` (`data_root/stages/...`),
 3. Lazy `hf_hub_download` fallback when running locally without bulk media.
@@ -94,7 +94,7 @@ Every media path inside `packed/*.jsonl` uses canonical `samples/<stage_id>/medi
 ![Gemma 4 12B LoRA Layer Injection & Multi-Turn Loss Masking](diagrams/06_lora_and_loss_masking.drawio.svg)
 
 **Critical Gemma 4 Template Invariants (verified live against `google/gemma-4-12B-it/chat_template.jinja`):**
-1. **`thinking` → `reasoning_content`:** Gemma 4's official template checks `message.get('reasoning') or message.get('reasoning_content')` — it ignores a field named `thinking`. [`example_to_gemma4_messages()`](../src/tunelm/train/formatting.py) maps `thinking` → `reasoning_content`, producing exact `<|channel>thought\n{thinking}\n<channel|>{strudel_code}<turn|>\n` blocks.
+1. **`thinking` → `reasoning_content`:** Gemma 4's official template checks `message.get('reasoning') or message.get('reasoning_content')` — it ignores a field named `thinking`. [`example_to_gemma4_messages()`](../src/tunevlm/train/formatting.py) maps `thinking` → `reasoning_content`, producing exact `<|channel>thought\n{thinking}\n<channel|>{strudel_code}<turn|>\n` blocks.
 2. **Native Video with Frame Fallback:** When `prefer_mp4: true` (default), Stage 2B/3A clips are passed as `{"type": "video", "video": "/path/to/clip.mp4"}` so `Gemma4UnifiedVideoProcessor` natively decodes up to `24` uniform frames. If `.mp4` is unavailable, it automatically falls back to uniformly sampled PIL frames from `video_frames`.
 3. **Output Parsing (`parse_gemma4_output`):** Decodes generated tokens (`skip_special_tokens=False`), splits `<|channel>thought\n(.*?)<channel|>(.*)`, strips trailing `<turn|>`/`<eos>` and optional markdown JS fences, returning clean `(thinking, strudel_code)`.
 
@@ -133,7 +133,7 @@ Every media path inside `packed/*.jsonl` uses canonical `samples/<stage_id>/medi
 
 ### 3.4 Strict Final-Assistant-Turn Loss Masking
 
-Inside [`Gemma4MultimodalCollator`](../src/tunelm/train/formatting.py), we locate the **final** `<|turn>model\n` token subsequence at index $p_{\text{start}}$ and construct the label vector $y \in (\mathbb{Z} \cup \{-100\})^T$:
+Inside [`Gemma4MultimodalCollator`](../src/tunevlm/train/formatting.py), we locate the **final** `<|turn>model\n` token subsequence at index $p_{\text{start}}$ and construct the label vector $y \in (\mathbb{Z} \cup \{-100\})^T$:
 
 $$y_t = \begin{cases} -100 & \text{if } t < p_{\text{start}} \;\text{(system, user turns, buggy Stage 1B } v_1\text{ code)} \\ -100 & \text{if } x_t \in \{\text{pad}, \text{boi}, \text{image}, \text{eoi}, \text{boa}, \text{audio}, \text{eoa}, \text{video}\} \\ x_t & \text{otherwise (final assistant } \texttt{<|channel>thought...<channel|>strudel\_code<turn|>}\text{)} \end{cases}$$
 
@@ -249,7 +249,7 @@ Outputs are saved to `/vol/tunelm-v2-data/eval_results/<run_name>/` (`eval_summa
 
 ## 7. Modal Infrastructure, Cost Estimates & Runbook Commands
 
-### 7.1 Modal Runtime Environment (`src/tunelm/modal_apps/train_jobs.py`)
+### 7.1 Modal Runtime Environment (`src/tunevlm/modal_apps/train_jobs.py`)
 - **Base Image:** `nvidia/cuda:12.6.2-cudnn-devel-ubuntu22.04` + Python `3.12` + **Node `22` LTS** (`npm ci --omit=dev` for `verifier/`) + `ffmpeg` + `transformers>=5.10.0`, `trl>=0.16.0`, `peft>=0.14.0`, `accelerate`, `bitsandbytes`, `av`, `laion-clap`, `audiobox_aesthetics`.
 - **Mounted Persistent Volumes:**
   - `/vol/tunelm-v2-data` (`tunelm-v2-data`) — packed splits, media, checkpoints, eval results.
@@ -276,24 +276,24 @@ Outputs are saved to `/vol/tunelm-v2-data/eval_results/<run_name>/` (`eval_summa
 export PATH="$PWD/.venv/bin:$PATH"
 
 # 0. Local dry-run checks ($0 GPU — validates packed JSONLs & Gemma 4 formatting)
-tunelm eval frozen --run-name dry_check --data-root datasets/v2 --limit 8 --dry-run
-tunelm train sft --stage stage2 --data-root datasets/v2 --limit 20 --dry-run
-tunelm train grpo --data-root datasets/v2 --limit 10 --dry-run
+tunevlm eval frozen --run-name dry_check --data-root datasets/v2 --limit 8 --dry-run
+tunevlm train sft --stage stage2 --data-root datasets/v2 --limit 20 --dry-run
+tunevlm train grpo --data-root datasets/v2 --limit 10 --dry-run
 
 # 1. Zero-shot baseline on frozen 200-sample benchmark
-tunelm eval frozen --run-name base_gemma4_12b_it --modal
+tunevlm eval frozen --run-name base_gemma4_12b_it --modal
 
 # 2. Stage 1 SFT (50-step smoke check first, then full 2 epochs on H100)
-tunelm train sft --stage stage1 --smoke-steps 50 --modal
-tunelm train sft --stage stage1 --modal
-tunelm eval frozen --run-name sft_stage1 --adapter tunevlm_gemma4_12b_stage1_sft/final_adapter --modal
+tunevlm train sft --stage stage1 --smoke-steps 50 --modal
+tunevlm train sft --stage stage1 --modal
+tunevlm eval frozen --run-name sft_stage1 --adapter tunevlm_gemma4_12b_stage1_sft/final_adapter --modal
 
 # 3. Stage 2 Multimodal SFT (resumes Stage 1 LoRA, auto-merges into merged_model/)
-tunelm train sft --stage stage2 --modal
-tunelm eval frozen --run-name sft_stage2 --model tunevlm_gemma4_12b_stage2_multimodal/merged_model --modal
+tunevlm train sft --stage stage2 --modal
+tunevlm eval frozen --run-name sft_stage2 --model tunevlm_gemma4_12b_stage2_multimodal/merged_model --modal
 
 # 4. Stage 3 Audio-Reward GRPO (starts from merged Stage 2 base -> fresh RL LoRA -> merges)
-tunelm train grpo --smoke-steps 10 --modal
-tunelm train grpo --modal --push-to-hub tensorfiend/tunevlm-gemma4-12b
-tunelm eval frozen --run-name grpo_stage3 --model tunevlm_gemma4_12b_stage3_grpo/merged_model --modal
+tunevlm train grpo --smoke-steps 10 --modal
+tunevlm train grpo --modal --push-to-hub tensorfiend/tunevlm-gemma4-12b
+tunevlm eval frozen --run-name grpo_stage3 --model tunevlm_gemma4_12b_stage3_grpo/merged_model --modal
 ```

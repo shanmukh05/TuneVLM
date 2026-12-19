@@ -4,7 +4,7 @@ import { normalize, parseCode, methods, arrangementCycles } from './ast.mjs';
 const proc = process;
 const output = proc.stdout;
 console.log = (...v) => console.error(...v);
-const VERSION = 'strudel-1.2.6/tunelm-v2';
+const VERSION = 'strudel-1.2.6/tunevlm';
 let stage = 'request';
 
 function finite(value, depth = 0) {

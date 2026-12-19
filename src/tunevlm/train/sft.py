@@ -1,0 +1,372 @@
+"""Unified Stage 1 (Text + Edits) and Stage 2 (Multimodal Image + Video + Replay) SFT trainer for Gemma 4 12B."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from tunevlm.train.formatting import (
+    Gemma4MultimodalCollator,
+    example_to_gemma4_messages,
+    load_packed_jsonl,
+)
+from tunevlm.train.tracking import (
+    build_volume_commit_callback,
+    configure_wandb_env,
+    push_checkpoint_to_hf,
+    resolve_target_hub_repo,
+)
+
+
+def _resolve_checkpoint_path(cfg: dict[str, Any], subdir_or_path: str | None) -> Path | None:
+    if not subdir_or_path:
+        return None
+    p = Path(subdir_or_path)
+    if p.is_absolute() or p.exists():
+        return p
+    return Path(cfg["paths"]["checkpoints_dir"]) / subdir_or_path
+
+
+def _load_gemma4_model_and_processor(
+    cfg: dict[str, Any],
+    *,
+    model_path_override: str | None = None,
+    resume_adapter: Path | None = None,
+    for_training: bool = True,
+) -> tuple[Any, Any]:
+    """Load `google/gemma-4-12B-it` (or merged checkpoint) + AutoProcessor with optional LoRA attach/resume."""
+    import torch
+    from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
+    from transformers import AutoModelForMultimodalLM, AutoProcessor, BitsAndBytesConfig
+
+    mcfg = cfg["model"]
+    model_id = model_path_override or mcfg["base_model_id"]
+    token = os.environ.get("HF_TOKEN")
+
+    processor = AutoProcessor.from_pretrained(model_id, token=token)
+    if hasattr(processor, "video_processor") and processor.video_processor is not None:
+        max_frames = int(cfg.get("video", {}).get("max_frames", 24))
+        if hasattr(processor.video_processor, "num_frames"):
+            processor.video_processor.num_frames = max_frames
+
+    dtype_name = str(mcfg.get("dtype", "bfloat16"))
+    torch_dtype = torch.bfloat16 if dtype_name == "bfloat16" else torch.float16
+
+    load_kwargs: dict[str, Any] = {
+        "dtype": torch_dtype,
+        "device_map": "auto",
+        "token": token,
+    }
+    attn_impl = mcfg.get("attn_implementation")
+    if attn_impl:
+        load_kwargs["attn_implementation"] = attn_impl
+
+    if bool(mcfg.get("load_in_4bit", False)):
+        load_kwargs["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch_dtype,
+            bnb_4bit_use_double_quant=True,
+        )
+
+    model = AutoModelForMultimodalLM.from_pretrained(model_id, **load_kwargs)
+    if for_training:
+        model.config.use_cache = False
+        if bool(mcfg.get("load_in_4bit", False)):
+            model = prepare_model_for_kbit_training(
+                model,
+                use_gradient_checkpointing=bool(mcfg.get("gradient_checkpointing", True)),
+            )
+        elif bool(mcfg.get("gradient_checkpointing", True)):
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+
+        if resume_adapter is not None:
+            if not resume_adapter.is_dir():
+                raise FileNotFoundError(f"Resume adapter directory not found: {resume_adapter}")
+            model = PeftModel.from_pretrained(model, str(resume_adapter), is_trainable=True)
+        else:
+            lcfg = cfg["lora"]
+            peft_cfg = LoraConfig(
+                r=int(lcfg.get("r", 32)),
+                lora_alpha=int(lcfg.get("lora_alpha", 64)),
+                lora_dropout=float(lcfg.get("lora_dropout", 0.05)),
+                bias=str(lcfg.get("bias", "none")),
+                target_modules=list(lcfg["target_modules"]),
+                task_type="CAUSAL_LM",
+            )
+            model = get_peft_model(model, peft_cfg)
+        model.print_trainable_parameters()
+    elif resume_adapter is not None:
+        if not resume_adapter.is_dir():
+            raise FileNotFoundError(f"Adapter directory not found for inference: {resume_adapter}")
+        model = PeftModel.from_pretrained(model, str(resume_adapter), is_trainable=False)
+
+    return model, processor
+
+
+def merge_lora_adapter(
+    *,
+    base_model_id: str,
+    adapter_dir: Path,
+    merged_output_dir: Path,
+    dtype: str = "bfloat16",
+) -> Path:
+    """Merge a LoRA adapter cleanly into a standalone bfloat16 checkpoint (required before Stage 3 GRPO)."""
+    import torch
+    from peft import PeftModel
+    from transformers import AutoModelForMultimodalLM, AutoProcessor
+
+    token = os.environ.get("HF_TOKEN")
+    torch_dtype = torch.bfloat16 if dtype == "bfloat16" else torch.float16
+    merged_output_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"[merge] Loading base {base_model_id} in {dtype} and merging adapter {adapter_dir}...")
+    base = AutoModelForMultimodalLM.from_pretrained(
+        base_model_id, dtype=torch_dtype, device_map="auto", token=token
+    )
+    peft_model = PeftModel.from_pretrained(base, str(adapter_dir), is_trainable=False)
+    merged = peft_model.merge_and_unload()
+    merged.save_pretrained(str(merged_output_dir), safe_serialization=True)
+
+    processor = AutoProcessor.from_pretrained(str(adapter_dir) if (adapter_dir / "processor_config.json").is_file() else base_model_id, token=token)
+    processor.save_pretrained(str(merged_output_dir))
+    print(f"[merge] Saved merged standalone model -> {merged_output_dir}")
+    return merged_output_dir
+
+
+class _ListDataset:
+    """Minimal torch-compatible map-style dataset holding raw StudentExample dicts (formatted lazily in collator)."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        return self.rows[idx]
+
+
+def run_sft_stage(
+    cfg: dict[str, Any],
+    *,
+    smoke_steps: int | None = None,
+    limit: int | None = None,
+    resume_adapter_override: str | None = None,
+    output_dir_override: str | None = None,
+    dry_run: bool = False,
+    push_to_hub_repo: str | None = None,
+    no_push_to_hub: bool = False,
+    on_checkpoint_save: Callable[[], None] | None = None,
+    on_model_loaded: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Run Stage 1 or Stage 2 Gemma 4 12B SFT (or validate dataset + formatting in `--dry-run` mode)."""
+    data_root = Path(cfg["paths"]["data_root"])
+    hf_repo = cfg["paths"].get("hf_dataset_repo")
+    tcfg = cfg["training"]
+    vcfg = cfg.get("video", {})
+
+    train_jsonl = data_root / cfg["dataset_file"]
+    if not train_jsonl.is_file():
+        raise FileNotFoundError(
+            f"Missing packed SFT dataset: {train_jsonl}. Run Stage 07 pack or point --data-root to packed data."
+        )
+
+    rows = load_packed_jsonl(train_jsonl, limit=limit)
+    if not rows:
+        raise ValueError(f"No training rows loaded from {train_jsonl}")
+
+    from collections import Counter
+
+    mod_counts = dict(Counter(r.get("modality", "unknown") for r in rows))
+    resume_spec = resume_adapter_override if resume_adapter_override is not None else tcfg.get("resume_adapter_path")
+    resume_adapter = _resolve_checkpoint_path(cfg, resume_spec)
+
+    out_dir = (
+        Path(output_dir_override)
+        if output_dir_override
+        else Path(cfg["paths"]["checkpoints_dir"]) / tcfg["output_subdir"]
+    )
+
+    if dry_run:
+        # Validate formatting + media resolution on a stratified sample without loading model weights
+        checked = 0
+        sample_msgs = []
+        seen_mods: set[str] = set()
+        for r in rows:
+            m = str(r.get("modality", ""))
+            if m in seen_mods and checked >= 12:
+                continue
+            msgs = example_to_gemma4_messages(
+                r,
+                data_root=data_root,
+                system_prompt=cfg.get("system_prompt", ""),
+                prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
+                max_video_frames=int(vcfg.get("max_frames", 24)),
+                include_target_assistant=True,
+                hf_dataset_repo=hf_repo,
+            )
+            seen_mods.add(m)
+            checked += 1
+            if len(sample_msgs) < 4:
+                last_asst = msgs[-1]
+                sample_msgs.append(
+                    {
+                        "example_id": r.get("example_id"),
+                        "modality": m,
+                        "num_turns": len(msgs),
+                        "has_reasoning_content": bool(last_asst.get("reasoning_content")),
+                        "target_code_chars": len(str(last_asst.get("content") or "")),
+                    }
+                )
+        return {
+            "dry_run": True,
+            "stage_name": cfg["stage_name"],
+            "base_model_id": cfg["model"]["base_model_id"],
+            "dataset_file": str(train_jsonl),
+            "total_rows": len(rows),
+            "modality_counts": mod_counts,
+            "resume_adapter": str(resume_adapter) if resume_adapter else None,
+            "output_dir": str(out_dir),
+            "validated_samples": checked,
+            "sample_preview": sample_msgs,
+        }
+
+    from transformers import Trainer, TrainingArguments
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    model, processor = _load_gemma4_model_and_processor(
+        cfg,
+        resume_adapter=resume_adapter,
+        for_training=True,
+    )
+    if on_model_loaded is not None:
+        on_model_loaded()
+
+    collator = Gemma4MultimodalCollator(
+        processor,
+        data_root=data_root,
+        system_prompt=cfg.get("system_prompt", ""),
+        max_seq_length=int(tcfg.get("max_seq_length", 4096)),
+        prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
+        max_video_frames=int(vcfg.get("max_frames", 24)),
+        enable_thinking=bool(cfg["model"].get("enable_thinking", True)),
+        mask_prompt_and_earlier_turns=bool(tcfg.get("mask_prompt_and_earlier_turns", True)),
+        hf_dataset_repo=hf_repo,
+    )
+
+    is_smoke = smoke_steps is not None
+    report_to, run_name = configure_wandb_env(
+        cfg,
+        run_name=f"tunevlm-{cfg['stage_name']}",
+        is_smoke=is_smoke,
+    )
+    max_steps = int(smoke_steps) if smoke_steps is not None else int(tcfg.get("max_steps", -1))
+    train_args = TrainingArguments(
+        output_dir=str(out_dir),
+        run_name=run_name,
+        num_train_epochs=float(tcfg.get("num_train_epochs", 2.0)),
+        max_steps=max_steps,
+        per_device_train_batch_size=int(tcfg.get("per_device_train_batch_size", 1)),
+        gradient_accumulation_steps=int(tcfg.get("gradient_accumulation_steps", 16)),
+        learning_rate=float(tcfg.get("learning_rate", 2.0e-4)),
+        lr_scheduler_type=str(tcfg.get("lr_scheduler_type", "cosine")),
+        warmup_ratio=float(tcfg.get("warmup_ratio", 0.05)),
+        weight_decay=float(tcfg.get("weight_decay", 0.01)),
+        max_grad_norm=float(tcfg.get("max_grad_norm", 1.0)),
+        bf16=bool(tcfg.get("bf16", True)),
+        optim=str(tcfg.get("optim", "adamw_torch_fused")),
+        logging_steps=int(tcfg.get("logging_steps", 10)),
+        save_strategy=str(tcfg.get("save_strategy", "steps")),
+        save_steps=int(tcfg.get("save_steps", 100)),
+        save_total_limit=int(tcfg.get("save_total_limit", 3)),
+        dataloader_num_workers=int(tcfg.get("dataloader_num_workers", 2)),
+        remove_unused_columns=False,  # Mandatory for multimodal collators!
+        report_to=report_to,
+        seed=int(tcfg.get("seed", 2026)),
+    )
+
+    callbacks = []
+    vol_cb = build_volume_commit_callback(on_checkpoint_save)
+    if vol_cb is not None:
+        callbacks.append(vol_cb)
+
+    trainer = Trainer(
+        model=model,
+        args=train_args,
+        train_dataset=_ListDataset(rows),
+        data_collator=collator,
+        callbacks=callbacks,
+    )
+
+    # Auto-resume from latest checkpoint-* inside out_dir if interrupted mid-run
+    existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
+    resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
+    train_result = trainer.train(resume_from_checkpoint=resume_from_ckpt)
+
+    final_adapter_dir = out_dir / "final_adapter"
+    final_adapter_dir.mkdir(parents=True, exist_ok=True)
+    trainer.model.save_pretrained(str(final_adapter_dir))
+    processor.save_pretrained(str(final_adapter_dir))
+    if on_checkpoint_save is not None:
+        on_checkpoint_save()
+
+    summary: dict[str, Any] = {
+        "stage_name": cfg["stage_name"],
+        "base_model_id": cfg["model"]["base_model_id"],
+        "total_rows": len(rows),
+        "modality_counts": mod_counts,
+        "global_step": int(train_result.global_step),
+        "train_loss": float(train_result.training_loss),
+        "final_adapter_dir": str(final_adapter_dir),
+    }
+
+    if bool(tcfg.get("merge_on_complete", False)) and not is_smoke:
+        del trainer, model
+        import gc
+        import torch
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        merged_dir = out_dir / "merged_model"
+        merge_lora_adapter(
+            base_model_id=cfg["model"]["base_model_id"],
+            adapter_dir=final_adapter_dir,
+            merged_output_dir=merged_dir,
+            dtype=str(cfg["model"].get("dtype", "bfloat16")),
+        )
+        summary["merged_model_dir"] = str(merged_dir)
+        if on_checkpoint_save is not None:
+            on_checkpoint_save()
+
+    summary_file = out_dir / "train_summary.json"
+    summary_file.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+    target_repo = resolve_target_hub_repo(
+        cfg,
+        stage_cfg_key="training",
+        override=push_to_hub_repo,
+        no_push=no_push_to_hub,
+        is_smoke=is_smoke,
+    )
+    if target_repo:
+        primary_src = Path(summary.get("merged_model_dir", str(final_adapter_dir)))
+        push_checkpoint_to_hf(
+            repo_id=target_repo,
+            primary_dir=primary_src,
+            adapter_dir=final_adapter_dir,
+            summary_file=summary_file,
+            private=bool((cfg.get("huggingface") or {}).get("private", True)),
+            commit_message=f"TuneVLM {cfg['stage_name']} ({train_result.global_step} steps)",
+        )
+        summary["hf_hub_repo"] = target_repo
+        summary_file.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+    if on_checkpoint_save is not None:
+        on_checkpoint_save()
+    return summary

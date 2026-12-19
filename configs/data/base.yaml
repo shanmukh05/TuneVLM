@@ -16,7 +16,7 @@ paths:
   strudel_asset_cache: ".cache/strudel-assets"
 
 modal:
-  app_name: "tunelm-v2-data"
+  app_name: "tunevlm-data"
   data_volume: "tunelm-v2-data"
   hf_cache_volume: "tunelm-v2-hf-cache"
   strudel_cache_volume: "tunelm-v2-strudel-cache"

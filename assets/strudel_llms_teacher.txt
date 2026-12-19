@@ -847,9 +847,9 @@ note("<c4 bb f eb>*8").add(note(perlin.range(0,.5))).clip(2).s("gm_electric_guit
 - **Rhythm & Duration**: Polyrhythm `s("bd*2,hh*3")`, polymeter `s("<bd rim, hh hh oh>*4")`, sample bank run `n(run(8)).s("ftabla").early(2/8)`. Duration controls: `.clip()` (relative to event duration, cuts samples), `.release()` (fade-out seconds, allows overlap), `.decay()` (envelope), `.end()` (relative to sample length).
 - **Wavetables**: Loop any sample (`note("<c eb g f>").s("bd").loop(1).loopEnd(.05)`) or use `wt_`-prefixed auto-looping wavetables (`samples('github:bubobubobubobubo/dough-waveforms')`, `.s("wt_dbass")`).
 
-## Part 7: TuneLM Verifier Sound Catalog & Offline Execution Rules
+## Part 7: TuneVLM Verifier Sound Catalog & Offline Execution Rules
 
-> This appendix defines the **exact sound palette and execution rules** supported by the TuneLM V2 offline Strudel verifier and Superdough WAV renderer. Every generated Strudel script MUST strictly adhere to these rules and only reference sounds from the verified catalog below.
+> This appendix defines the **exact sound palette and execution rules** supported by the TuneVLM offline Strudel verifier and Superdough WAV renderer. Every generated Strudel script MUST strictly adhere to these rules and only reference sounds from the verified catalog below.
 
 ### 7.1 Mandatory Offline Execution & Structural Rules
 1. **No External Sample Loaders:** NEVER call `samples('github:...')`, `samples('shabda:...')`, `samples({...})`, `fetch(...)`, or load HTTP URLs. Only use built-in waveforms, `piano`, default drum abbreviations, verified `.bank('...')` drum machines, and `gm_*` General MIDI soundfonts listed below.

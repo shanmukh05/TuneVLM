@@ -3,9 +3,9 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "tunelm"
+name = "tunevlm"
 version = "2.0.0"
-description = "TuneLM V2 — Multimodal Strudel music dataset generation and Gemma 4 12B finetuning"
+description = "TuneVLM — Multimodal Strudel music dataset generation and Gemma 4 12B finetuning"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-or-later"
@@ -50,14 +50,14 @@ dev = [
     "ruff>=0.14,<1",
 ]
 all = [
-    "tunelm[teacher,audio,video,hf,modal,viewer,dev]",
+    "tunevlm[teacher,audio,video,hf,modal,viewer,dev]",
 ]
 
 [project.scripts]
-tunelm = "tunelm.cli:main"
+tunevlm = "tunevlm.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/tunelm"]
+packages = ["src/tunevlm"]
 
 [tool.ruff]
 line-length = 110

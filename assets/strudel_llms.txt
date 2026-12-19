@@ -2469,9 +2469,9 @@ Source: https://strudel.cc/reference/
 
 ---
 
-## Part 7: TuneLM Verifier Sound Catalog & Offline Execution Rules
+## Part 7: TuneVLM Verifier Sound Catalog & Offline Execution Rules
 
-> This appendix defines the **exact sound palette and execution rules** supported by the TuneLM V2 offline Strudel verifier and Superdough WAV renderer. Every generated Strudel script MUST strictly adhere to these rules and only reference sounds from the verified catalog below.
+> This appendix defines the **exact sound palette and execution rules** supported by the TuneVLM offline Strudel verifier and Superdough WAV renderer. Every generated Strudel script MUST strictly adhere to these rules and only reference sounds from the verified catalog below.
 
 ### 7.1 Mandatory Offline Execution & Structural Rules
 1. **No External Sample Loaders:** NEVER call `samples('github:...')`, `samples('shabda:...')`, `samples({...})`, `fetch(...)`, or load HTTP URLs. Use any built-in waveform/zzfx synth, `piano` / `.piano()`, default drum abbreviations, verified `.bank('...')` drum machines, `gm_*` General MIDI soundfonts, or official prebaked Strudel sample packs (`vcsl` acoustic/world percussion like `bongo`/`conga`/`darbuka`/`framedrum`, `mridangam`, `wt_digital`/`wt_vgame`, and classic `Dirt-Samples` like `tabla`, `tabla2`, `sitar`, `casio`, `east`, `jazz`, `metal`, `space`, `arpy`, `moog`, `pluck`).

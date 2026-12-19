@@ -30,7 +30,7 @@ This is the exact, ordered step-by-step runbook to execute the **Full-tier (`--t
    ```bash
    export PATH="$PWD/.venv/bin:$PATH"
    ```
-   *(Tip: for multi-hour Phase A stages, run inside `tmux` or use `modal run --detach src/tunelm/modal_apps/data_jobs.py::prepare_stage ...` so closing your laptop does not interrupt the job.)*
+   *(Tip: for multi-hour Phase A stages, run inside `tmux` or use `modal run --detach src/tunevlm/modal_apps/data_jobs.py::prepare_stage ...` so closing your laptop does not interrupt the job.)*
 
 ---
 
@@ -42,7 +42,7 @@ Run Stages **1A → 2A → 2B → 3A** in order. Because `--tier full` auto-push
 - **Mix:** `30%` Slakh2100 + `40%` JamendoMaxCaps + `20%` FMA Large + `10%` Open T2M (`40/30/30` MidiCaps/MusicCaps/MusicBench → Batched `Stable Audio 3 Medium` on `L4`).
 - **Est. Time / Cost:** `~1.5–2 hrs` · **`~$2` Modal**
 ```bash
-tunelm data prepare --stage 1a --tier full --modal
+tunevlm data prepare --stage 1a --tier full --modal
 ```
 Sync the lightweight manifest locally for QA Studio:
 ```bash
@@ -55,7 +55,7 @@ modal volume get --force tunelm-v2-data stages/01_text_to_strudel/manifest.parqu
 - **Est. Time / Cost:** `~12–15 hrs` on `L4` (20h timeout, auto-resumable) · **`~$19` Modal**
 ```bash
 # Recommended detached Modal launch for Stage 2A Full:
-modal run --detach src/tunelm/modal_apps/data_jobs.py::prepare_stage \
+modal run --detach src/tunevlm/modal_apps/data_jobs.py::prepare_stage \
   --stage 03_image_to_strudel --tier full --t2m-backend stable_audio_3_medium
 ```
 *(Monitor progress live at `https://modal.com/apps`. If ever preempted, simply re-run the exact same command — it automatically resumes from the latest checkpoint!)*
@@ -72,7 +72,7 @@ modal volume get --force tunelm-v2-data stages/03_image_to_strudel/manifest.parq
 - **Est. Time / Cost:** `~8–11 hrs` on `L4` · **`~$14` Modal**
 ```bash
 # Ensure ./cookies.txt is present for V2M-20k YouTube pulls, then launch detached:
-modal run --detach src/tunelm/modal_apps/data_jobs.py::prepare_stage \
+modal run --detach src/tunevlm/modal_apps/data_jobs.py::prepare_stage \
   --stage 04_video_to_strudel --tier full --t2m-backend stable_audio_3_medium
 ```
 Sync manifest locally when done:
@@ -85,7 +85,7 @@ modal volume get --force tunelm-v2-data stages/04_video_to_strudel/manifest.parq
 - **Important:** Run **after** Steps 1–3 so Stage 3A reads `01`, `03`, and `04` manifests to guarantee zero `artist_id` / `seed_id` overlap!
 - **Est. Time / Cost:** `~5–15 min` · **`~$1` Modal**
 ```bash
-tunelm data prepare --stage 3a --tier full --modal
+tunevlm data prepare --stage 3a --tier full --modal
 mkdir -p datasets/v2/stages/06_rl_pool
 modal volume get --force tunelm-v2-data stages/06_rl_pool/manifest.parquet datasets/v2/stages/06_rl_pool/manifest.parquet
 ```
@@ -95,74 +95,74 @@ Launch the QA Studio locally — either **directly from Hugging Face with zero b
 ```bash
 # Option A (Recommended): Direct zero-download streaming from Private HF `code2music-omni`
 # Downloads ONLY tiny metadata (~250 KB manifest.parquet); streams WAVs/images/1 FPS frames over HTTPS with Range seeking.
-tunelm data viewer --hf-repo code2music-omni
+tunevlm data viewer --hf-repo code2music-omni
 
 # Option B: Stream in-progress stages directly from Modal Volume (requires local manifest.parquet)
-tunelm data viewer --data-root datasets/v2 --modal-volume tunelm-v2-data
+tunevlm data viewer --data-root datasets/v2 --modal-volume tunelm-v2-data
 ```
 Open `http://127.0.0.1:8420`:
 - Open **📊 Analytics** on Stages 1A, 2A, and 2B to verify **Demucs Retention**, **Silence Holes**, **Harmonicity**, **Music/Vocal Ratio**, **Cross-Modal Sim**, and **Source Balance**.
 - Spot-check 20–30 samples per stage (`j`/`k` navigate, `Space` play/pause, `1`/`2`/`3` Approve/Flag/Reject). Any `rejected` samples are automatically excluded during packing.
-- When additional stages finish pushing to `code2music-omni`, restart `tunelm data viewer --hf-repo code2music-omni` to pull their new `manifest.parquet` files automatically.
+- When additional stages finish pushing to `code2music-omni`, restart `tunevlm data viewer --hf-repo code2music-omni` to pull their new `manifest.parquet` files automatically.
 
 ---
 
 ## Part 2 — Phase B: MuScriptor MIDI + Gemini 4 Neon Low (Step 1) + Gemini 3.8 Flash (Step 2) (`~$225` Total API)
 
 > **Prerequisite:** Verify `GEMINI_API_KEY` is in `.env.local` and `HF_TOKEN` has accepted gated access to [`MuScriptor/muscriptor-large`](https://huggingface.co/MuScriptor/muscriptor-large). Phase B runs in 3 decoupled steps:
-> 1. **Step 0 (`tunelm data midi`):** `MuScriptor-large` on Modal `L40S` writes `media/midi/<sample_id>.mid` + aligned Path B v2 `media/midi/<sample_id>.txt` and auto-pushes them to HF `code2music-omni` under `samples/<stage_id>/media/midi/`.
+> 1. **Step 0 (`tunevlm data midi`):** `MuScriptor-large` on Modal `L40S` writes `media/midi/<sample_id>.mid` + aligned Path B v2 `media/midi/<sample_id>.txt` and auto-pushes them to HF `code2music-omni` under `samples/<stage_id>/media/midi/`.
 > 2. **Step 1 (`gemini-4-neon` Low Batch):** Audio + Path B v2 MIDI `.txt` sheet + ~92% cached `strudel_llms.txt` → freeform Strudel JS (+ targeted `r1` `low` repair if needed).
 > 3. **Step 2 (`gemini-3.8-flash` Low Batch):** Verified Strudel JS + metadata → `<think>` + user prompts / director notes (`~$0.0022/track`, 4× cheaper than Neon).
 
 ### Step 6 — Step 0 GPU MIDI Transcription (`$0` API Spend) & Dry-Run Budget Check
 ```bash
 # Transcribe all Phase A WAVs to MIDI on Modal L40S (auto-resumable, checkpoints every 25 tracks)
-tunelm data midi --stage 1a
-tunelm data midi --stage 2a
-tunelm data midi --stage 2b
+tunevlm data midi --stage 1a
+tunevlm data midi --stage 2a
+tunevlm data midi --stage 2b
 
 # Dry-run API spend projection ($0 API calls; Neon Step 1 + 3.8 Flash Step 2)
-tunelm data costs --dry-run-all --tier full --mode batch
+tunevlm data costs --dry-run-all --tier full --mode batch
 ```
 
 ### Step 7 — Stage 1A Phase B (Smoke Verify First, Then Full Mini-Batches)
 ```bash
 # 7a. Quick 5-sample realtime sanity check (~2 min, ~$0.25)
-tunelm data generate --stage 1a --tier full --mode realtime --limit 5
+tunevlm data generate --stage 1a --tier full --mode realtime --limit 5
 
 # Inspect those 5 generated Strudel scripts + A/B audio in QA Studio before scaling!
 
 # 7b. Submit full sharded mini-batches (Batch API)
-tunelm data generate --stage 1a --tier full --mode batch
+tunevlm data generate --stage 1a --tier full --mode batch
 
 # 7c. Poll & checkpoint completed batches + trigger audio-feedback refinement rounds (repeat until done)
-tunelm data generate --stage 1a --tier full --poll-only --neural-scorers
+tunevlm data generate --stage 1a --tier full --poll-only --neural-scorers
 
 # 7d. Push decoupled Phase B Strudel outputs + QA reviews to `code2music-omni`
-tunelm data publish --stage 1a --phase strudel --message "Phase B strudel: 01_text_to_strudel (full)"
+tunevlm data publish --stage 1a --phase strudel --message "Phase B strudel: 01_text_to_strudel (full)"
 ```
 
 ### Step 8 — Stage 1B Multi-Turn Edits (`02_strudel_edits`: `1,200` pairs from verified 1A)
 ```bash
 # Harvests 35% real 1A repair pairs + 65% deterministic AST mutations
-tunelm data prepare --stage 1b --tier full
-tunelm data generate --stage 1b --tier full --mode batch
-tunelm data generate --stage 1b --tier full --poll-only --neural-scorers
-tunelm data publish --stage 1b --phase strudel --message "Phase B strudel: 02_strudel_edits (full)"
+tunevlm data prepare --stage 1b --tier full
+tunevlm data generate --stage 1b --tier full --mode batch
+tunevlm data generate --stage 1b --tier full --poll-only --neural-scorers
+tunevlm data publish --stage 1b --phase strudel --message "Phase B strudel: 02_strudel_edits (full)"
 ```
 
 ### Step 9 — Stage 2A Phase B (`03_image_to_strudel`: `2,300` pairs)
 ```bash
-tunelm data generate --stage 2a --tier full --mode batch
-tunelm data generate --stage 2a --tier full --poll-only --neural-scorers
-tunelm data publish --stage 2a --phase strudel --message "Phase B strudel: 03_image_to_strudel (full)"
+tunevlm data generate --stage 2a --tier full --mode batch
+tunevlm data generate --stage 2a --tier full --poll-only --neural-scorers
+tunevlm data publish --stage 2a --phase strudel --message "Phase B strudel: 03_image_to_strudel (full)"
 ```
 
 ### Step 10 — Stage 2B Phase B (`04_video_to_strudel`: `1,000` cut-aligned clips)
 ```bash
-tunelm data generate --stage 2b --tier full --mode batch
-tunelm data generate --stage 2b --tier full --poll-only --neural-scorers
-tunelm data publish --stage 2b --phase strudel --message "Phase B strudel: 04_video_to_strudel (full)"
+tunevlm data generate --stage 2b --tier full --mode batch
+tunevlm data generate --stage 2b --tier full --poll-only --neural-scorers
+tunevlm data publish --stage 2b --phase strudel --message "Phase B strudel: 04_video_to_strudel (full)"
 ```
 
 ---
@@ -172,23 +172,23 @@ tunelm data publish --stage 2b --phase strudel --message "Phase B strudel: 04_vi
 ### Step 11 — Final Cost Audit & QA Studio Review
 ```bash
 # Print exact actual USD spend & cache hit ratio from cost_ledger.jsonl
-tunelm data costs
+tunevlm data costs
 
 # Open QA Studio to audit lowest-fidelity samples (Sort: Lowest Fidelity) & reject outliers
-tunelm data viewer --hf-repo code2music-omni
+tunevlm data viewer --hf-repo code2music-omni
 # (Or locally / against Modal Volume: tunelm data viewer --data-root datasets/v2 --modal-volume tunelm-v2-data)
 ```
 
 ### Step 12 — Stage 07 Audio-Stripped Gemma 4 12B Pack
 Strips all reference audio, drops QA `rejected` rows, verifies zero audio-leak phrases and zero `artist_id`/`seed_id` leakage across splits, mixes `40%` Stage 1 replay into Stage 2, and writes `packed/*.jsonl`:
 ```bash
-tunelm data pack --tier full
+tunevlm data pack --tier full
 ```
 
 ### Step 14 — Final Publish to Private HF `code2music-omni` & Optional Modal Cleanup
 ```bash
 # Push final packed/ splits + all strudel/ metadata + cost_ledger.jsonl
-tunelm data publish --phase packed --message "TuneVLM Full v1.0 (~10k rows)"
+tunevlm data publish --phase packed --message "TuneVLM Full v1.0 (~10k rows)"
 
 # (Optional) Once verified on Hugging Face, free Modal Data Volume space to stop monthly storage billing:
 # modal volume rm -r tunelm-v2-data stages

@@ -2943,7 +2943,7 @@ wheels = [
 ]
 
 [[package]]
-name = "tunelm"
+name = "tunevlm"
 version = "2.0.0"
 source = { editable = "." }
 dependencies = [
@@ -3028,7 +3028,7 @@ requires-dist = [
     { name = "scipy", marker = "extra == 'audio'", specifier = ">=1.13,<2" },
     { name = "soundfile", marker = "extra == 'audio'", specifier = ">=0.12.1,<1" },
     { name = "tqdm", specifier = ">=4.66,<5" },
-    { name = "tunelm", extras = ["teacher", "audio", "video", "hf", "modal", "viewer", "dev"], marker = "extra == 'all'" },
+    { name = "tunevlm", extras = ["teacher", "audio", "video", "hf", "modal", "viewer", "dev"], marker = "extra == 'all'" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'viewer'", specifier = ">=0.32,<1" },
     { name = "yt-dlp", marker = "extra == 'video'", specifier = ">=2025.1.1" },
 ]

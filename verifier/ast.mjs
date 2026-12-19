@@ -1,4 +1,4 @@
-/** AST validation, REPL normalization, and conservative stem extraction for TuneLM V2. */
+/** AST validation, REPL normalization, and conservative stem extraction for TuneVLM. */
 import { parse } from 'acorn';
 import { simple, full } from 'acorn-walk';
 
