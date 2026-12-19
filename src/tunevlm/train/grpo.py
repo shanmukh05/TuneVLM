@@ -146,7 +146,10 @@ def run_grpo_stage(
     token = os.environ.get("HF_TOKEN")
     processor = AutoProcessor.from_pretrained(str(merged_model_path), token=token)
     if hasattr(processor, "video_processor") and processor.video_processor is not None:
-        if hasattr(processor.video_processor, "num_frames"):
+        if not bool(vcfg.get("prefer_mp4", False)):
+            if hasattr(processor.video_processor, "do_sample_frames"):
+                processor.video_processor.do_sample_frames = False
+        elif hasattr(processor.video_processor, "num_frames"):
             processor.video_processor.num_frames = int(vcfg.get("max_frames", 24))
 
     dtype_name = str(cfg["model"].get("dtype", "bfloat16"))

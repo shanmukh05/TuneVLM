@@ -48,9 +48,12 @@ def _load_gemma4_model_and_processor(
 
     processor = AutoProcessor.from_pretrained(model_id, token=token)
     if hasattr(processor, "video_processor") and processor.video_processor is not None:
-        max_frames = int(cfg.get("video", {}).get("max_frames", 24))
-        if hasattr(processor.video_processor, "num_frames"):
-            processor.video_processor.num_frames = max_frames
+        vcfg = cfg.get("video", {})
+        if not bool(vcfg.get("prefer_mp4", False)):
+            if hasattr(processor.video_processor, "do_sample_frames"):
+                processor.video_processor.do_sample_frames = False
+        elif hasattr(processor.video_processor, "num_frames"):
+            processor.video_processor.num_frames = int(vcfg.get("max_frames", 24))
 
     dtype_name = str(mcfg.get("dtype", "bfloat16"))
     torch_dtype = torch.bfloat16 if dtype_name == "bfloat16" else torch.float16
