@@ -516,9 +516,12 @@ def run_frozen_eval(
                         f"| avg_tok={tot_toks / len(pairs):.0f} | agg={tot_toks / dt:.1f} tok/s",
                         flush=True,
                     )
-                    if on_progress_save is not None and since_commit >= 40:
+                    if on_progress_save is not None and since_commit >= 24:
                         on_progress_save()
                         since_commit = 0
+                if on_progress_save is not None and since_commit > 0:
+                    on_progress_save()
+                    since_commit = 0
         if on_progress_save is not None:
             on_progress_save()
 

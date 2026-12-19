@@ -64,7 +64,7 @@ lora:
     - "down_proj"
 
 video:
-  prefer_mp4: true                     # Feed cropped silent H.264 .mp4 directly to Gemma4UnifiedVideoProcessor
+  prefer_mp4: false                    # Load pre-extracted 1 FPS RGB JPEG frames directly (zero torchcodec dep & faster SFT/eval)
   max_frames: 24                       # 1 FPS over 20-40s clips (Gemma 4 default is 32; 24 balances VRAM & pacing)
   fps: 1.0
 
