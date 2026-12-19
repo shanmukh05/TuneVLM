@@ -27,3 +27,4 @@ training:
   resume_adapter_path: "tunevlm_gemma4_12b_stage1_sft/final_adapter"
   merge_on_complete: true              # Merge Stage 2 LoRA into a standalone base for Stage 3 GRPO
   output_subdir: "tunevlm_gemma4_12b_stage2_multimodal"
+  hub_repo_id: "tensorfiend/tunevlm-gemma4-12b-sft2"

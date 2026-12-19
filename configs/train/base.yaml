@@ -25,10 +25,21 @@ modal:
   data_volume: "tunelm-v2-data"
   hf_cache_volume: "tunelm-v2-hf-cache"
   strudel_cache_volume: "tunelm-v2-strudel-cache"
-  hf_secret: "huggingface-secret"
+  secret_name: "tunelm"
   gpu_sft: "H100"
   gpu_grpo: "H100"
   gpu_eval: "A100-80GB"
+
+wandb:
+  enabled: true
+  project: "tunevlm"                   # Overridden by WANDB_PROJECT env var if set
+  entity: null
+  tags: ["tunevlm", "gemma-4-12b", "strudel"]
+
+huggingface:
+  auto_push_on_complete: true          # Automatically push final checkpoint to Private HF Hub on full runs (skipped on --smoke-steps)
+  private: true
+  push_eval_to_dataset_repo: true      # Also archive eval_summary.json + predictions.jsonl under code2music-omni/eval_results/
 
 system_prompt: >-
   You are TuneVLM, an expert Strudel live-coding composer and audio programmer.

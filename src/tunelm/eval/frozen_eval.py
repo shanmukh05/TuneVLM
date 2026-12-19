@@ -9,6 +9,7 @@ import shutil
 import statistics
 import tempfile
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from tunelm.train.formatting import (
     resolve_media_path,
 )
 from tunelm.train.sft import _load_gemma4_model_and_processor
+from tunelm.train.tracking import log_eval_summary_to_wandb, push_eval_results_to_hf
 
 
 def compute_strudel_ngram_diversity(codes: list[str], n: int = 3) -> float:
@@ -109,6 +111,7 @@ def run_frozen_eval(
     limit: int | None = None,
     use_neural_scorers: bool | None = None,
     dry_run: bool = False,
+    on_model_loaded: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Evaluate a checkpoint on `packed/eval_frozen.jsonl` against `packed/eval_frozen_references.jsonl`."""
     data_root = Path(cfg["paths"]["data_root"])
@@ -171,6 +174,8 @@ def run_frozen_eval(
         resume_adapter=adapter,
         for_training=False,
     )
+    if on_model_loaded is not None:
+        on_model_loaded()
     model.eval()
 
     # 1. Generate Strudel scripts sequentially on GPU
@@ -395,4 +400,12 @@ def run_frozen_eval(
         for r in scored:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
     (out_dir / "eval_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+    # Log metrics to W&B and archive eval_summary.json + predictions.jsonl to HF dataset repo
+    log_eval_summary_to_wandb(cfg, run_name=run_name, summary=summary)
+    if limit is None:
+        archived = push_eval_results_to_hf(cfg, run_name=run_name, out_dir=out_dir)
+        if archived:
+            summary["hf_eval_archive"] = archived
+            (out_dir / "eval_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary

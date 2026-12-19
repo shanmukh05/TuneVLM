@@ -1,4 +1,4 @@
-"""Modal GPU entrypoints for Gemma 4 12B Frozen Eval, Stage 1–2 SFT, Adapter Merge, and Stage 3 GRPO RL."""
+"""Modal GPU entrypoints for TuneVLM (Gemma 4 12B) Frozen Eval, Stage 1–2 SFT, Merge, and Stage 3 GRPO RL."""
 
 from __future__ import annotations
 
@@ -8,7 +8,11 @@ from pathlib import Path
 
 import modal
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = (
+    Path(os.environ["TUNELM_REPO_ROOT"])
+    if os.environ.get("TUNELM_REPO_ROOT")
+    else Path(__file__).resolve().parents[3]
+)
 APP_NAME = "tunelm-v2-train"
 DATA_VOL_NAME = "tunelm-v2-data"
 HF_CACHE_VOL_NAME = "tunelm-v2-hf-cache"
@@ -25,20 +29,70 @@ VOLUMES = {
     "/strudel-cache": strudel_vol,
 }
 
-SECRETS = [modal.Secret.from_name("huggingface-secret")]
-
 COMMON_ENV = {
     "HF_HOME": "/hf-cache",
     "HF_HUB_CACHE": "/hf-cache/hub",
+    "HF_DATASETS_CACHE": "/hf-cache/datasets",
+    "TORCH_HOME": "/hf-cache/torch",
     "TUNELM_DATA_ROOT": "/vol/tunelm-v2-data",
     "TUNELM_REPO_ROOT": "/app",
+    "TUNELM_STRUDEL_CACHE": "/strudel-cache",
     "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
     "TOKENIZERS_PARALLELISM": "false",
 }
 
 
-def _build_train_image() -> modal.Image:
-    """CUDA 12.6 + Python 3.12 + Node 22 + Gemma 4 transformers/trl/peft + Strudel verifier + neural scorers."""
+def _read_local_env_keys(env_path: Path, keys: tuple[str, ...]) -> dict[str, str]:
+    found: dict[str, str] = {}
+    if env_path.is_file():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            if k in keys:
+                val = v.strip().strip('"').strip("'")
+                if val:
+                    found[k] = val
+    for k in keys:
+        if os.environ.get(k):
+            found[k] = os.environ[k]
+    return found
+
+
+def _build_secrets() -> list[modal.Secret]:
+    """Attach Modal secret `tunelm` plus local `.env.local` keys (HF_TOKEN, WANDB_API_KEY, WANDB_PROJECT)."""
+    local_dict: dict[str, str] = {}
+    if modal.is_local():
+        local_dict = _read_local_env_keys(
+            REPO_ROOT / ".env.local",
+            ("HF_TOKEN", "WANDB_API_KEY", "WANDB_PROJECT", "WANDB_ENTITY"),
+        )
+    return [
+        modal.Secret.from_name("tunelm"),
+        modal.Secret.from_dict(local_dict),
+    ]
+
+
+SECRETS = _build_secrets()
+
+
+def _attach_local_sources(img: modal.Image) -> modal.Image:
+    """Attach mutable local configs/prompts/verifier/tunelm LAST so code edits never rebuild Docker layers."""
+    if not modal.is_local():
+        return img
+    return (
+        img.add_local_dir(str(REPO_ROOT / "configs"), "/app/configs")
+        .add_local_dir(str(REPO_ROOT / "assets"), "/app/assets")
+        .add_local_dir(str(REPO_ROOT / "prompts"), "/app/prompts")
+        .add_local_dir(str(REPO_ROOT / "verifier"), "/app/verifier")
+        .add_local_python_source("tunelm")
+    )
+
+
+def _build_base_train_image() -> modal.Image:
+    """CUDA 12.6 + Python 3.12 + Node 22 + Gemma 4 transformers/trl/peft/wandb + Strudel + neural scorers."""
     img = (
         modal.Image.from_registry("nvidia/cuda:12.6.2-cudnn-devel-ubuntu22.04", add_python="3.12")
         .apt_install(
@@ -50,7 +104,6 @@ def _build_train_image() -> modal.Image:
             "libgl1",
             "libglib2.0-0",
         )
-        # Install Node 22 LTS for pure-Node Strudel AST verification & Superdough WAV rendering
         .run_commands(
             "curl -fsSL https://deb.nodesource.com/setup_22.x | bash -",
             "apt-get install -y nodejs",
@@ -67,6 +120,7 @@ def _build_train_image() -> modal.Image:
             "bitsandbytes>=0.45.0",
             "datasets>=3.2.0",
             "huggingface_hub>=0.28.0",
+            "wandb>=0.19.0",
             "av>=13.0.0",
             "pillow>=10.4.0",
             "librosa>=0.10.2",
@@ -77,22 +131,20 @@ def _build_train_image() -> modal.Image:
             "pyyaml>=6.0.2",
             "pyarrow>=18.0.0",
             "rich>=13.9.0",
-            "laion-clap>=1.1.4",
-            "audiobox_aesthetics",
+            "laion-clap>=1.1.7",
+            "audiobox-aesthetics>=0.0.4",
         )
-        .add_local_file(REPO_ROOT / "package.json", "/app/package.json", copy=True)
-        .add_local_file(REPO_ROOT / "package-lock.json", "/app/package-lock.json", copy=True)
-        .run_commands("cd /app && npm ci --omit=dev")
-        .add_local_dir(REPO_ROOT / "configs", "/app/configs")
-        .add_local_dir(REPO_ROOT / "assets", "/app/assets")
-        .add_local_dir(REPO_ROOT / "prompts", "/app/prompts")
-        .add_local_dir(REPO_ROOT / "verifier", "/app/verifier")
-        .add_local_python_source("tunelm")
     )
+    if modal.is_local():
+        img = (
+            img.add_local_file(str(REPO_ROOT / "package.json"), "/app/package.json", copy=True)
+            .add_local_file(str(REPO_ROOT / "package-lock.json"), "/app/package-lock.json", copy=True)
+            .run_commands("cd /app && npm ci --omit=dev")
+        )
     return img
 
 
-train_image = _build_train_image()
+train_image = _attach_local_sources(_build_base_train_image())
 
 
 @app.function(
@@ -112,6 +164,7 @@ def run_sft_remote(
     resume_adapter: str | None = None,
     base_model_id: str | None = None,
     push_to_hub_repo: str | None = None,
+    no_push_to_hub: bool = False,
 ) -> dict:
     from tunelm.train.config import load_train_config
     from tunelm.train.sft import run_sft_stage
@@ -123,8 +176,12 @@ def run_sft_remote(
         limit=limit,
         resume_adapter_override=resume_adapter,
         push_to_hub_repo=push_to_hub_repo,
+        no_push_to_hub=no_push_to_hub,
+        on_checkpoint_save=data_vol.commit,
+        on_model_loaded=hf_vol.commit,
     )
     data_vol.commit()
+    hf_vol.commit()
     return res
 
 
@@ -142,8 +199,10 @@ def run_merge_remote(
     adapter_subdir: str,
     merged_output_subdir: str,
     base_model_id: str = "google/gemma-4-12B-it",
+    push_to_hub_repo: str | None = None,
 ) -> dict:
     from tunelm.train.sft import merge_lora_adapter
+    from tunelm.train.tracking import push_checkpoint_to_hf
 
     ckpt_root = Path("/vol/tunelm-v2-data/checkpoints")
     adapter_dir = Path(adapter_subdir) if Path(adapter_subdir).is_absolute() else ckpt_root / adapter_subdir
@@ -158,7 +217,17 @@ def run_merge_remote(
         merged_output_dir=merged_dir,
     )
     data_vol.commit()
-    return {"merged_model_dir": str(out)}
+    res: dict = {"merged_model_dir": str(out)}
+    if push_to_hub_repo:
+        push_checkpoint_to_hf(
+            repo_id=push_to_hub_repo,
+            primary_dir=out,
+            adapter_dir=adapter_dir,
+            private=True,
+            commit_message=f"TuneVLM merged checkpoint ({merged_output_subdir})",
+        )
+        res["hf_hub_repo"] = push_to_hub_repo
+    return res
 
 
 @app.function(
@@ -176,9 +245,14 @@ def run_grpo_remote(
     limit: int | None = None,
     merged_sft_model: str | None = None,
     push_to_hub_repo: str | None = None,
+    no_push_to_hub: bool = False,
 ) -> dict:
     from tunelm.train.config import load_train_config
     from tunelm.train.grpo import run_grpo_stage
+
+    def _commit_grpo_vols() -> None:
+        data_vol.commit()
+        strudel_vol.commit()
 
     cfg = load_train_config("grpo_stage3")
     res = run_grpo_stage(
@@ -187,8 +261,12 @@ def run_grpo_remote(
         limit=limit,
         merged_sft_model_override=merged_sft_model,
         push_to_hub_repo=push_to_hub_repo,
+        no_push_to_hub=no_push_to_hub,
+        on_checkpoint_save=_commit_grpo_vols,
+        on_model_loaded=hf_vol.commit,
     )
     data_vol.commit()
+    hf_vol.commit()
     strudel_vol.commit()
     return res
 
@@ -233,8 +311,10 @@ def run_eval_remote(
         modalities=mods,
         limit=limit,
         use_neural_scorers=neural_scorers,
+        on_model_loaded=hf_vol.commit,
     )
     data_vol.commit()
+    hf_vol.commit()
     strudel_vol.commit()
     return res
 
@@ -247,6 +327,7 @@ def train_sft(
     resume_adapter: str = "",
     base_model_id: str = "",
     push_to_hub_repo: str = "",
+    no_push_to_hub: bool = False,
 ) -> None:
     res = run_sft_remote.remote(
         stage=stage,
@@ -255,6 +336,7 @@ def train_sft(
         resume_adapter=resume_adapter or None,
         base_model_id=base_model_id or None,
         push_to_hub_repo=push_to_hub_repo or None,
+        no_push_to_hub=no_push_to_hub,
     )
     print(json.dumps(res, indent=2))
 
@@ -264,8 +346,14 @@ def merge_adapter(
     adapter_subdir: str = "tunevlm_gemma4_12b_stage2_multimodal/final_adapter",
     merged_output_subdir: str = "tunevlm_gemma4_12b_stage2_multimodal/merged_model",
     base_model_id: str = "google/gemma-4-12B-it",
+    push_to_hub_repo: str = "",
 ) -> None:
-    res = run_merge_remote.remote(adapter_subdir, merged_output_subdir, base_model_id)
+    res = run_merge_remote.remote(
+        adapter_subdir,
+        merged_output_subdir,
+        base_model_id,
+        push_to_hub_repo or None,
+    )
     print(json.dumps(res, indent=2))
 
 
@@ -275,12 +363,14 @@ def train_grpo(
     limit: int = 0,
     merged_sft_model: str = "",
     push_to_hub_repo: str = "",
+    no_push_to_hub: bool = False,
 ) -> None:
     res = run_grpo_remote.remote(
         smoke_steps=smoke_steps or None,
         limit=limit or None,
         merged_sft_model=merged_sft_model or None,
         push_to_hub_repo=push_to_hub_repo or None,
+        no_push_to_hub=no_push_to_hub,
     )
     print(json.dumps(res, indent=2))
 

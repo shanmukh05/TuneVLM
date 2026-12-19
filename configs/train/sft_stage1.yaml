@@ -27,3 +27,4 @@ training:
   resume_adapter_path: null
   merge_on_complete: false
   output_subdir: "tunevlm_gemma4_12b_stage1_sft"
+  hub_repo_id: "tensorfiend/tunevlm-gemma4-12b-sft1"

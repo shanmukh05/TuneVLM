@@ -373,6 +373,8 @@ def _cmd_train_sft(args: argparse.Namespace) -> None:
             cmd.extend(["--base-model-id", args.model])
         if args.push_to_hub:
             cmd.extend(["--push-to-hub-repo", args.push_to_hub])
+        if args.no_push_to_hub:
+            cmd.append("--no-push-to-hub")
         console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
         raise SystemExit(subprocess.call(cmd))
 
@@ -387,6 +389,7 @@ def _cmd_train_sft(args: argparse.Namespace) -> None:
         resume_adapter_override=args.resume_adapter,
         dry_run=args.dry_run,
         push_to_hub_repo=args.push_to_hub,
+        no_push_to_hub=args.no_push_to_hub,
     )
     console.print_json(json.dumps(res, indent=2))
 
@@ -434,6 +437,8 @@ def _cmd_train_grpo(args: argparse.Namespace) -> None:
             cmd.extend(["--merged-sft-model", args.merged_sft_model])
         if args.push_to_hub:
             cmd.extend(["--push-to-hub-repo", args.push_to_hub])
+        if args.no_push_to_hub:
+            cmd.append("--no-push-to-hub")
         console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
         raise SystemExit(subprocess.call(cmd))
 
@@ -448,6 +453,7 @@ def _cmd_train_grpo(args: argparse.Namespace) -> None:
         merged_sft_model_override=args.merged_sft_model,
         dry_run=args.dry_run,
         push_to_hub_repo=args.push_to_hub,
+        no_push_to_hub=args.no_push_to_hub,
     )
     console.print_json(json.dumps(res, indent=2))
 
@@ -691,7 +697,8 @@ def build_parser() -> argparse.ArgumentParser:
     tsft.add_argument("--resume-adapter", default=None, help="Adapter path/subdir to resume from")
     tsft.add_argument("--smoke-steps", type=int, default=None, help="Cap steps for a quick smoke check (e.g. 50)")
     tsft.add_argument("--limit", type=int, default=None)
-    tsft.add_argument("--push-to-hub", default=None, help="Optional private HF model repo ID")
+    tsft.add_argument("--push-to-hub", default=None, help="Override private HF model repo ID (auto-set per stage)")
+    tsft.add_argument("--no-push-to-hub", action="store_true", help="Disable auto-push to HF Hub on completion")
     tsft.add_argument("--modal", action="store_true", help="Launch on Modal H100 GPU")
     tsft.add_argument("--dry-run", action="store_true", help="Validate packed dataset & Gemma 4 formatting without GPU")
     tsft.set_defaults(func=_cmd_train_sft)
@@ -708,7 +715,8 @@ def build_parser() -> argparse.ArgumentParser:
     tgrpo.add_argument("--merged-sft-model", default=None, help="Merged Stage 2 SFT checkpoint path")
     tgrpo.add_argument("--smoke-steps", type=int, default=None)
     tgrpo.add_argument("--limit", type=int, default=None)
-    tgrpo.add_argument("--push-to-hub", default=None)
+    tgrpo.add_argument("--push-to-hub", default=None, help="Override private HF model repo ID (default: tensorfiend/tunevlm-gemma4-12b)")
+    tgrpo.add_argument("--no-push-to-hub", action="store_true", help="Disable auto-push to HF Hub on completion")
     tgrpo.add_argument("--modal", action="store_true", help="Launch on Modal H100 GPU")
     tgrpo.add_argument("--dry-run", action="store_true")
     tgrpo.set_defaults(func=_cmd_train_grpo)

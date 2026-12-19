@@ -5,12 +5,19 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from tunelm.train.formatting import _subsample_indices, example_to_gemma4_messages, load_packed_jsonl
 from tunelm.train.rewards import StrudelGRPORewardFunction
 from tunelm.train.sft import _ListDataset, merge_lora_adapter
+from tunelm.train.tracking import (
+    build_volume_commit_callback,
+    configure_wandb_env,
+    push_checkpoint_to_hf,
+    resolve_target_hub_repo,
+)
 
 
 def _prepare_grpo_rows(
@@ -70,6 +77,9 @@ def run_grpo_stage(
     output_dir_override: str | None = None,
     dry_run: bool = False,
     push_to_hub_repo: str | None = None,
+    no_push_to_hub: bool = False,
+    on_checkpoint_save: Callable[[], None] | None = None,
+    on_model_loaded: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Run Stage 3 Audio-Reward GRPO starting from the merged Stage 2 SFT checkpoint."""
     data_root = Path(cfg["paths"]["data_root"])
@@ -171,9 +181,16 @@ def run_grpo_stage(
     # Use map-style Python dataset to avoid PyArrow schema conflicts across mixed text/image/video prompts
     train_ds = _ListDataset(prepared)
 
+    is_smoke = smoke_steps is not None
+    report_to, run_name = configure_wandb_env(
+        cfg,
+        run_name=f"tunevlm-{cfg['stage_name']}",
+        is_smoke=is_smoke,
+    )
     max_steps = int(smoke_steps) if smoke_steps is not None else int(gcfg.get("max_steps", 300))
     grpo_kwargs: dict[str, Any] = {
         "output_dir": str(out_dir),
+        "run_name": run_name,
         "max_steps": max_steps,
         "per_device_train_batch_size": int(gcfg.get("per_device_train_batch_size", 1)),
         "gradient_accumulation_steps": int(gcfg.get("gradient_accumulation_steps", 8)),
@@ -192,7 +209,7 @@ def run_grpo_stage(
         "save_steps": int(gcfg.get("save_steps", 50)),
         "save_total_limit": int(gcfg.get("save_total_limit", 4)),
         "remove_unused_columns": False,
-        "report_to": "none",
+        "report_to": report_to,
         "seed": int(gcfg.get("seed", 2026)),
     }
     import inspect
@@ -206,6 +223,14 @@ def run_grpo_stage(
     reward_fn = StrudelGRPORewardFunction(cfg)
     # Fail fast if any required neural reward scorer (CLAP, Audiobox, EmbeddingGemma-2) cannot load
     reward_fn.warmup()
+    if on_model_loaded is not None:
+        on_model_loaded()
+
+    callbacks = []
+    vol_cb = build_volume_commit_callback(on_checkpoint_save)
+    if vol_cb is not None:
+        callbacks.append(vol_cb)
+
     trainer = GRPOTrainer(
         model=model,
         processing_class=processor,
@@ -213,6 +238,7 @@ def run_grpo_stage(
         args=grpo_args,
         train_dataset=train_ds,
         peft_config=peft_cfg,
+        callbacks=callbacks,
     )
 
     existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
@@ -223,6 +249,8 @@ def run_grpo_stage(
     final_adapter.mkdir(parents=True, exist_ok=True)
     trainer.model.save_pretrained(str(final_adapter))
     processor.save_pretrained(str(final_adapter))
+    if on_checkpoint_save is not None:
+        on_checkpoint_save()
 
     summary: dict[str, Any] = {
         "stage_name": cfg["stage_name"],
@@ -233,7 +261,7 @@ def run_grpo_stage(
         "final_adapter_dir": str(final_adapter),
     }
 
-    if bool(gcfg.get("merge_on_complete", True)) and smoke_steps is None:
+    if bool(gcfg.get("merge_on_complete", True)) and not is_smoke:
         del trainer, model
         import gc
 
@@ -249,20 +277,32 @@ def run_grpo_stage(
             dtype=dtype_name,
         )
         summary["merged_model_dir"] = str(merged_dir)
+        if on_checkpoint_save is not None:
+            on_checkpoint_save()
 
-    if push_to_hub_repo:
-        from huggingface_hub import HfApi
+    summary_file = out_dir / "grpo_summary.json"
+    summary_file.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
-        api = HfApi(token=token)
-        api.create_repo(push_to_hub_repo, repo_type="model", private=True, exist_ok=True)
-        push_src = Path(summary.get("merged_model_dir", str(final_adapter)))
-        api.upload_folder(
-            folder_path=str(push_src),
-            repo_id=push_to_hub_repo,
-            repo_type="model",
+    target_repo = resolve_target_hub_repo(
+        cfg,
+        stage_cfg_key="grpo",
+        override=push_to_hub_repo,
+        no_push=no_push_to_hub,
+        is_smoke=is_smoke,
+    )
+    if target_repo:
+        primary_src = Path(summary.get("merged_model_dir", str(final_adapter)))
+        push_checkpoint_to_hf(
+            repo_id=target_repo,
+            primary_dir=primary_src,
+            adapter_dir=final_adapter,
+            summary_file=summary_file,
+            private=bool((cfg.get("huggingface") or {}).get("private", True)),
             commit_message=f"TuneVLM Stage 3 GRPO ({train_result.global_step} steps)",
         )
-        summary["hf_hub_repo"] = push_to_hub_repo
+        summary["hf_hub_repo"] = target_repo
+        summary_file.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
-    (out_dir / "grpo_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    if on_checkpoint_save is not None:
+        on_checkpoint_save()
     return summary
