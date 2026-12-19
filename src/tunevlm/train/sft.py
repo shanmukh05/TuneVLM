@@ -267,30 +267,38 @@ def run_sft_stage(
         run_name=f"tunevlm-{cfg['stage_name']}",
         is_smoke=is_smoke,
     )
+    import inspect
+
     max_steps = int(smoke_steps) if smoke_steps is not None else int(tcfg.get("max_steps", -1))
-    train_args = TrainingArguments(
-        output_dir=str(out_dir),
-        run_name=run_name,
-        num_train_epochs=float(tcfg.get("num_train_epochs", 2.0)),
-        max_steps=max_steps,
-        per_device_train_batch_size=int(tcfg.get("per_device_train_batch_size", 1)),
-        gradient_accumulation_steps=int(tcfg.get("gradient_accumulation_steps", 16)),
-        learning_rate=float(tcfg.get("learning_rate", 2.0e-4)),
-        lr_scheduler_type=str(tcfg.get("lr_scheduler_type", "cosine")),
-        warmup_ratio=float(tcfg.get("warmup_ratio", 0.05)),
-        weight_decay=float(tcfg.get("weight_decay", 0.01)),
-        max_grad_norm=float(tcfg.get("max_grad_norm", 1.0)),
-        bf16=bool(tcfg.get("bf16", True)),
-        optim=str(tcfg.get("optim", "adamw_torch_fused")),
-        logging_steps=int(tcfg.get("logging_steps", 10)),
-        save_strategy=str(tcfg.get("save_strategy", "steps")),
-        save_steps=int(tcfg.get("save_steps", 100)),
-        save_total_limit=int(tcfg.get("save_total_limit", 3)),
-        dataloader_num_workers=int(tcfg.get("dataloader_num_workers", 2)),
-        remove_unused_columns=False,  # Mandatory for multimodal collators!
-        report_to=report_to,
-        seed=int(tcfg.get("seed", 2026)),
-    )
+    ta_kwargs: dict[str, Any] = {
+        "output_dir": str(out_dir),
+        "run_name": run_name,
+        "num_train_epochs": float(tcfg.get("num_train_epochs", 2.0)),
+        "max_steps": max_steps,
+        "per_device_train_batch_size": int(tcfg.get("per_device_train_batch_size", 1)),
+        "gradient_accumulation_steps": int(tcfg.get("gradient_accumulation_steps", 16)),
+        "learning_rate": float(tcfg.get("learning_rate", 2.0e-4)),
+        "lr_scheduler_type": str(tcfg.get("lr_scheduler_type", "cosine")),
+        "weight_decay": float(tcfg.get("weight_decay", 0.01)),
+        "max_grad_norm": float(tcfg.get("max_grad_norm", 1.0)),
+        "bf16": bool(tcfg.get("bf16", True)),
+        "optim": str(tcfg.get("optim", "adamw_torch_fused")),
+        "logging_steps": int(tcfg.get("logging_steps", 10)),
+        "save_strategy": str(tcfg.get("save_strategy", "steps")),
+        "save_steps": int(tcfg.get("save_steps", 100)),
+        "save_total_limit": int(tcfg.get("save_total_limit", 3)),
+        "dataloader_num_workers": int(tcfg.get("dataloader_num_workers", 2)),
+        "remove_unused_columns": False,  # Mandatory for multimodal collators!
+        "report_to": report_to,
+        "seed": int(tcfg.get("seed", 2026)),
+    }
+    ta_sig = inspect.signature(TrainingArguments.__init__).parameters
+    warmup_val = float(tcfg.get("warmup_ratio", 0.05))
+    if "warmup_ratio" in ta_sig:
+        ta_kwargs["warmup_ratio"] = warmup_val
+    else:
+        ta_kwargs["warmup_steps"] = warmup_val
+    train_args = TrainingArguments(**ta_kwargs)
 
     callbacks = []
     vol_cb = build_volume_commit_callback(on_checkpoint_save)

@@ -202,7 +202,6 @@ def run_grpo_stage(
         "max_completion_length": int(gcfg.get("max_completion_length", 3072)),
         "learning_rate": float(gcfg.get("learning_rate", 5.0e-6)),
         "lr_scheduler_type": str(gcfg.get("lr_scheduler_type", "cosine")),
-        "warmup_ratio": float(gcfg.get("warmup_ratio", 0.05)),
         "beta": float(gcfg.get("beta", 0.04)),
         "temperature": float(gcfg.get("temperature", 1.0)),
         "top_p": float(gcfg.get("top_p", 0.95)),
@@ -217,7 +216,13 @@ def run_grpo_stage(
     }
     import inspect
 
-    if "chat_template_kwargs" in inspect.signature(GRPOConfig.__init__).parameters:
+    grpo_sig = inspect.signature(GRPOConfig.__init__).parameters
+    warmup_val = float(gcfg.get("warmup_ratio", 0.05))
+    if "warmup_ratio" in grpo_sig:
+        grpo_kwargs["warmup_ratio"] = warmup_val
+    else:
+        grpo_kwargs["warmup_steps"] = warmup_val
+    if "chat_template_kwargs" in grpo_sig:
         grpo_kwargs["chat_template_kwargs"] = {
             "enable_thinking": bool(cfg["model"].get("enable_thinking", True))
         }
