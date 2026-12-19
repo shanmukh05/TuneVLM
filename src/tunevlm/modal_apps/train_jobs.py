@@ -151,6 +151,11 @@ def _build_base_train_image() -> modal.Image:
         img = (
             img.add_local_file(str(REPO_ROOT / "package.json"), "/app/package.json", copy=True)
             .add_local_file(str(REPO_ROOT / "package-lock.json"), "/app/package-lock.json", copy=True)
+            .add_local_file(
+                str(REPO_ROOT / "verifier" / "patch-kabelsalat.mjs"),
+                "/app/verifier/patch-kabelsalat.mjs",
+                copy=True,
+            )
             .run_commands("cd /app && npm ci --omit=dev")
         )
         prompts_csv = REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
