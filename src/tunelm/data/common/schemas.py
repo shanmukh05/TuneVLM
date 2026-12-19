@@ -1,4 +1,4 @@
-"""Unified Pydantic data contracts across all TuneLM V2 data stages."""
+"""Unified Pydantic data contracts across all TuneVLM data stages."""
 
 from __future__ import annotations
 

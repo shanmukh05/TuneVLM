@@ -5,8 +5,8 @@ eval_file: "packed/eval_frozen.jsonl"
 
 grpo:
   # Always start GRPO from the merged Stage 2 SFT checkpoint and attach a fresh RL LoRA adapter
-  merged_sft_model_subdir: "gemma4_12b_stage2_multimodal/merged_model"
-  output_subdir: "gemma4_12b_stage3_grpo"
+  merged_sft_model_subdir: "tunevlm_gemma4_12b_stage2_multimodal/merged_model"
+  output_subdir: "tunevlm_gemma4_12b_stage3_grpo"
   max_steps: 300
   per_device_train_batch_size: 1
   gradient_accumulation_steps: 8

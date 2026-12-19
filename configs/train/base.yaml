@@ -1,4 +1,4 @@
-# TuneLM V2 — Shared Gemma 4 12B Post-Training & Eval Base Config
+# TuneVLM — Shared Gemma 4 12B Post-Training & Eval Base Config
 version: "2.0"
 
 model:
@@ -31,7 +31,7 @@ modal:
   gpu_eval: "A100-80GB"
 
 system_prompt: >-
-  You are TuneLM, an expert Strudel live-coding composer and audio programmer.
+  You are TuneVLM, an expert Strudel live-coding composer and audio programmer.
   Given a text brief, edit request, image, or silent video clip (with optional scene-cut timestamps),
   reason through tempo (`setcpm`), key/harmony, instrumentation, multi-bar `arrange()` form,
   and visual/cut pacing in your thinking block, then output a complete, idiomatic, directly executable

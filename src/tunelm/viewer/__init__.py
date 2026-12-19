@@ -1,1 +1,1 @@
-"""TuneLM V2 Advanced Multimodal Dataset Viewer & QA Studio."""
+"""TuneVLM Advanced Multimodal Dataset Viewer & QA Studio."""

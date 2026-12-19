@@ -261,8 +261,8 @@ def train_sft(
 
 @app.local_entrypoint()
 def merge_adapter(
-    adapter_subdir: str = "gemma4_12b_stage2_multimodal/final_adapter",
-    merged_output_subdir: str = "gemma4_12b_stage2_multimodal/merged_model",
+    adapter_subdir: str = "tunevlm_gemma4_12b_stage2_multimodal/final_adapter",
+    merged_output_subdir: str = "tunevlm_gemma4_12b_stage2_multimodal/merged_model",
     base_model_id: str = "google/gemma-4-12B-it",
 ) -> None:
     res = run_merge_remote.remote(adapter_subdir, merged_output_subdir, base_model_id)

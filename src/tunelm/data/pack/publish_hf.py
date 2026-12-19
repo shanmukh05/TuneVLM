@@ -179,7 +179,7 @@ def publish_to_huggingface(
     *,
     data_root: Path,
     repo_id: str,
-    commit_message: str = "Update TuneLM V2 multimodal dataset",
+    commit_message: str = "Update TuneVLM multimodal dataset",
     private: bool = True,
     token: str | None = None,
 ) -> dict[str, Any]:

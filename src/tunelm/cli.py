@@ -1,4 +1,4 @@
-"""Unified CLI for TuneLM V2 (Phase A sample preparation, Phase B Gemini mini-batch, Viewer, Costs, HF Publish)."""
+"""Unified CLI for TuneVLM (Phase A sample preparation, Phase B Gemini mini-batch, Viewer, Costs, HF Publish)."""
 
 from __future__ import annotations
 
@@ -324,7 +324,7 @@ def _cmd_viewer(args: argparse.Namespace) -> None:
 
     src_label = f"hf://{hf_repo} (direct stream)" if hf_repo else f"data_root={root}"
     console.print(
-        f"[bold emerald]TuneLM V2 Dataset QA Studio[/bold emerald] -> http://{args.host}:{args.port} "
+        f"[bold emerald]TuneVLM Dataset QA Studio[/bold emerald] -> http://{args.host}:{args.port} "
         f"({src_label})"
     )
     launch_viewer(
@@ -497,7 +497,7 @@ def _cmd_eval_frozen(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="tunelm", description="TuneLM V2 Multimodal Dataset & Strudel CLI"
+        prog="tunelm", description="TuneVLM Multimodal Dataset & Strudel CLI"
     )
     sub = p.add_subparsers(dest="group", required=True)
 
@@ -633,7 +633,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pb.add_argument("--modal", action="store_true", help="Push directly from Modal Volume")
     pb.add_argument("--data-root", type=Path, default=None)
-    pb.add_argument("--message", default="Update TuneLM V2 multimodal dataset")
+    pb.add_argument("--message", default="Update TuneVLM multimodal dataset")
     pb.add_argument("--public", action="store_true")
     pb.set_defaults(func=_cmd_publish)
 

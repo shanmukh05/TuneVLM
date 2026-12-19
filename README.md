@@ -1,8 +1,8 @@
-# TuneLM V2 — Multimodal Strudel Music Generation (Gemma 4 12B)
+# TuneVLM — Multimodal Strudel Music Generation (Gemma 4 12B)
 
 > **V1 Archive:** The original LFM3-1.7B text-only Strudel pipeline is preserved on branch `tunelm-v1`.
 
-TuneLM V2 is a multimodal data preparation, verification, QA, and finetuning repository for training **Gemma 4 12B Unified** to compose executable **[Strudel](https://strudel.cc/)** live-coding music from **Text**, **Multi-Turn Edits**, **Images**, **Silent 1 FPS Videos**, and **Mixed Image+Video+Text** inputs.
+TuneVLM is a multimodal data preparation, verification, QA, and finetuning repository for training **Gemma 4 12B Unified** to compose executable **[Strudel](https://strudel.cc/)** live-coding music from **Text**, **Multi-Turn Edits**, **Images**, **Silent 1 FPS Videos**, and **Mixed Image+Video+Text** inputs.
 
 ## Key Capabilities
 - **Two-Phase Data Pipeline:**

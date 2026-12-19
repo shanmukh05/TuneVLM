@@ -1,6 +1,6 @@
-# TuneLM V2 — Gemma 4 12B Post-Training, GRPO & Frozen Benchmark Guide
+# TuneVLM — Gemma 4 12B Post-Training, GRPO & Frozen Benchmark Guide
 
-This document is the complete technical reference for **TuneLM V2 post-training** on **[`google/gemma-4-12B-it`](https://huggingface.co/google/gemma-4-12B-it)** using our verified, audio-stripped multimodal dataset at **`tensorfiend/code2music-omni`**.
+This document is the complete technical reference for **TuneVLM post-training** on **[`google/gemma-4-12B-it`](https://huggingface.co/google/gemma-4-12B-it)** using our verified, audio-stripped multimodal dataset at **`tensorfiend/code2music-omni`**.
 
 It covers the end-to-end architecture, Gemma 4 12B backbone & LoRA layer injection, exact chat-template input/output contracts, multi-turn loss masking, Stage 1 & Stage 2 SFT objectives, Stage 3 Audio-Reward GRPO equations & reward pipeline, the 200-sample frozen benchmark suite, and Modal GPU execution.
 
@@ -10,9 +10,9 @@ It covers the end-to-end architecture, Gemma 4 12B backbone & LoRA layer injecti
 
 ## 1. End-to-End Post-Training Architecture
 
-TuneLM V2 trains one continuous capability ladder across **three sequential post-training stages**, anchored at every step by the strictly isolated **200-sample Frozen Benchmark** (`packed/eval_frozen.jsonl`):
+TuneVLM trains one continuous capability ladder across **three sequential post-training stages**, anchored at every step by the strictly isolated **200-sample Frozen Benchmark** (`packed/eval_frozen.jsonl`):
 
-![TuneLM V2 Three-Stage Gemma 4 12B Post-Training Architecture](diagrams/05_posttraining_overview.drawio.svg)
+![TuneVLM Three-Stage Gemma 4 12B Post-Training Architecture](diagrams/05_posttraining_overview.drawio.svg)
 
 ### Code & Configuration Map
 
@@ -56,7 +56,7 @@ For every targeted linear projection $W_0 \in \mathbb{R}^{d_{\text{out}} \times 
 
 $$h = W_0 x + \frac{\alpha}{r}\, B A \,\text{Dropout}(x), \qquad A \in \mathbb{R}^{r \times d_{\text{in}}},\; B \in \mathbb{R}^{d_{\text{out}} \times r}$$
 
-With TuneLM V2 defaults (`r = 32`, `lora_alpha = 64`, `lora_dropout = 0.05`, scaling $\frac{\alpha}{r} = 2.0$, `bias = "none"`):
+With TuneVLM defaults (`r = 32`, `lora_alpha = 64`, `lora_dropout = 0.05`, scaling $\frac{\alpha}{r} = 2.0$, `bias = "none"`):
 
 | Transformer Sub-Block | Targeted Projections | Shapes (Sliding / Global) | Trainable Params per Layer |
 | :--- | :--- | :--- | :---: |
@@ -66,7 +66,7 @@ With TuneLM V2 defaults (`r = 32`, `lora_alpha = 64`, `lora_dropout = 0.05`, sca
 | **Total Trainable LoRA** | **48 layers × 7 projections = 336 LoRA modules** | — | **`~131.1M–132.3M` params (`~1.10%` of 11.95B)** |
 
 ### 2.3 Adapter Lifecycle Across Stages
-1. **Stage 1 SFT:** Initializes fresh LoRA (`r=32, alpha=64`) on `google/gemma-4-12B-it` → saves `checkpoints/gemma4_12b_stage1_sft/final_adapter`.
+1. **Stage 1 SFT:** Initializes fresh LoRA (`r=32, alpha=64`) on `google/gemma-4-12B-it` → saves `checkpoints/tunevlm_gemma4_12b_stage1_sft/final_adapter`.
 2. **Stage 2 Multimodal SFT:** Loads `google/gemma-4-12B-it` + **resumes Stage 1's `final_adapter` with `is_trainable=True`** at half the learning rate (`1e-4`) so visual alignment builds directly on Stage 1's Strudel syntax and edit skills.
 3. **LoRA Merge (`merge_lora_adapter`):** At the end of Stage 2, computes $W_{\text{SFT}} = W_0 + \frac{\alpha}{r} B_{\text{S2}} A_{\text{S2}}$ in `bfloat16` and saves a standalone `merged_model/`.
 4. **Stage 3 GRPO:** Loads `merged_model/` as the frozen KL reference policy $\pi_{\text{ref}}$ and attaches a **fresh RL LoRA adapter** (`r=32, alpha=64`). Merging before GRPO guarantees clean adapter reloading and exact KL regularization against the Stage 2 SFT distribution (preventing catastrophic forgetting of Strudel syntax).
@@ -104,7 +104,7 @@ Every media path inside `packed/*.jsonl` uses canonical `samples/<stage_id>/medi
 - **Input (`system` + `user`):**
   ```text
   <|turn>system
-  <|think|>You are TuneLM, an expert Strudel live-coding composer...<turn|>
+  <|think|>You are TuneVLM, an expert Strudel live-coding composer...<turn|>
   <|turn>user
   Produce a 24-second deep house groove at 122 BPM with warm Rhodes chords, punchy 909 kick, and crisp shuffled hats.<turn|>
   <|turn>model
@@ -231,7 +231,7 @@ where $\gamma_{\text{think}} = 1.0$ if a non-empty `<|channel>thought>` block wa
 
 ## 6. Frozen 200-Sample Benchmark Evaluation (`frozen_eval.py`)
 
-![TuneLM V2 Frozen 200-Sample Multimodal Benchmark Harness](diagrams/08_frozen_eval_harness.drawio.svg)
+![TuneVLM Frozen 200-Sample Multimodal Benchmark Harness](diagrams/08_frozen_eval_harness.drawio.svg)
 
 Every checkpoint (`base_gemma4_12b_it` → `sft_stage1` → `sft_stage2` → `grpo_stage3`) is evaluated identically on `packed/eval_frozen.jsonl` (`50` text, `30` edit, `60` image, `60` video) with ground-truth references in `packed/eval_frozen_references.jsonl`:
 
@@ -286,14 +286,14 @@ tunelm eval frozen --run-name base_gemma4_12b_it --modal
 # 2. Stage 1 SFT (50-step smoke check first, then full 2 epochs on H100)
 tunelm train sft --stage stage1 --smoke-steps 50 --modal
 tunelm train sft --stage stage1 --modal
-tunelm eval frozen --run-name sft_stage1 --adapter gemma4_12b_stage1_sft/final_adapter --modal
+tunelm eval frozen --run-name sft_stage1 --adapter tunevlm_gemma4_12b_stage1_sft/final_adapter --modal
 
 # 3. Stage 2 Multimodal SFT (resumes Stage 1 LoRA, auto-merges into merged_model/)
 tunelm train sft --stage stage2 --modal
-tunelm eval frozen --run-name sft_stage2 --model gemma4_12b_stage2_multimodal/merged_model --modal
+tunelm eval frozen --run-name sft_stage2 --model tunevlm_gemma4_12b_stage2_multimodal/merged_model --modal
 
 # 4. Stage 3 Audio-Reward GRPO (starts from merged Stage 2 base -> fresh RL LoRA -> merges)
 tunelm train grpo --smoke-steps 10 --modal
-tunelm train grpo --modal --push-to-hub tensorfiend/tunelm-v2-gemma4-12b
-tunelm eval frozen --run-name grpo_stage3 --model gemma4_12b_stage3_grpo/merged_model --modal
+tunelm train grpo --modal --push-to-hub tensorfiend/tunevlm-gemma4-12b
+tunelm eval frozen --run-name grpo_stage3 --model tunevlm_gemma4_12b_stage3_grpo/merged_model --modal
 ```

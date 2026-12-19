@@ -1,4 +1,4 @@
-/* TuneLM V2 Multimodal Dataset QA Studio — Client Application */
+/* TuneVLM Multimodal Dataset QA Studio — Client Application */
 
 const QA_TAGS = [
   'great_sample', 'dead_intro', 'vocals_heard', 'off_beat',

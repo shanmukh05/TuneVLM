@@ -260,7 +260,7 @@ def run_grpo_stage(
             folder_path=str(push_src),
             repo_id=push_to_hub_repo,
             repo_type="model",
-            commit_message=f"TuneLM V2 Stage 3 GRPO ({train_result.global_step} steps)",
+            commit_message=f"TuneVLM Stage 3 GRPO ({train_result.global_step} steps)",
         )
         summary["hf_hub_repo"] = push_to_hub_repo
 

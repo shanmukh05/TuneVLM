@@ -1,4 +1,4 @@
-# TuneLM V2 — Full-Tier Production Runbook (`~10,000` Final Rows)
+# TuneVLM — Full-Tier Production Runbook (`~10,000` Final Rows)
 
 This is the exact, ordered step-by-step runbook to execute the **Full-tier (`--tier full`)** dataset build from start to finish — **Phase A** on Modal (`$0` API spend) → **QA Studio audit** → **Phase B Step 0** (`MuScriptor-large` GPU MIDI `.mid` + aligned `.txt` on Modal `L40S`, auto-pushed to HF) → **Phase B Step 1 & 2** (`gemini-4-neon` Low Batch + `gemini-3.8-flash` Low Batch Enrich, **`~$225` total API** for 5,300 audio tracks + 1,200 edits) → **Audio-Stripped Gemma 4 12B Pack** → Private Hugging Face **`code2music-omni`**.
 
@@ -188,7 +188,7 @@ tunelm data pack --tier full
 ### Step 14 — Final Publish to Private HF `code2music-omni` & Optional Modal Cleanup
 ```bash
 # Push final packed/ splits + all strudel/ metadata + cost_ledger.jsonl
-tunelm data publish --phase packed --message "TuneLM V2 Full v1.0 (~10k rows)"
+tunelm data publish --phase packed --message "TuneVLM Full v1.0 (~10k rows)"
 
 # (Optional) Once verified on Hugging Face, free Modal Data Volume space to stop monthly storage billing:
 # modal volume rm -r tunelm-v2-data stages

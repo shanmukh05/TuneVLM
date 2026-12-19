@@ -1,4 +1,4 @@
-# TuneLM V2 — Shared Base Configuration (merged with each stage YAML)
+# TuneVLM — Shared Base Configuration (merged with each stage YAML)
 version: "2.0"
 
 # Active run tier: "smoke" (5-10 samples/stage), "mvp" (2,600 rows), or "full" (10,000 rows)

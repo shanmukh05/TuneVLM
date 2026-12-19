@@ -1,4 +1,4 @@
-### TuneLM V2 Student Prompt & Composer Thinking Rules (MANDATORY)
+### TuneVLM Student Prompt & Composer Thinking Rules (MANDATORY)
 
 You are creating gold-standard training pairs for a multimodal music-coding model (`Gemma 4 12B`) that learns:
 `User Request (and/or Image / Silent Video) → <think>Composer Plan</think> + Strudel JS Code`.

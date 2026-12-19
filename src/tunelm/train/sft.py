@@ -325,7 +325,7 @@ def run_sft_stage(
             folder_path=str(push_src),
             repo_id=push_to_hub_repo,
             repo_type="model",
-            commit_message=f"TuneLM V2 {cfg['stage_name']} ({train_result.global_step} steps)",
+            commit_message=f"TuneVLM {cfg['stage_name']} ({train_result.global_step} steps)",
         )
         summary["hf_hub_repo"] = push_to_hub_repo
 

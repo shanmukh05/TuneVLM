@@ -26,4 +26,4 @@ training:
   mask_prompt_and_earlier_turns: true  # Strictly train on final assistant <thought> + Strudel JS (never buggy v1_code)
   resume_adapter_path: null
   merge_on_complete: false
-  output_subdir: "gemma4_12b_stage1_sft"
+  output_subdir: "tunevlm_gemma4_12b_stage1_sft"

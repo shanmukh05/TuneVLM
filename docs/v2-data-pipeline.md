@@ -1,6 +1,6 @@
-# TuneLM V2 — Multimodal Dataset Generation & QA Guide
+# TuneVLM — Multimodal Dataset Generation & QA Guide
 
-TuneLM V2 builds a clean, audio-stripped multimodal dataset (**Text**, **Multi-Turn Edits**, **Image**, **Silent 1 FPS Video**, and **Unlabeled GRPO RL**) for finetuning **[`google/gemma-4-12B`](https://huggingface.co/google/gemma-4-12B)** to compose executable **[Strudel](https://strudel.cc/)** live-coding music.
+TuneVLM builds a clean, audio-stripped multimodal dataset (**Text**, **Multi-Turn Edits**, **Image**, **Silent 1 FPS Video**, and **Unlabeled GRPO RL**) for finetuning **[`google/gemma-4-12B`](https://huggingface.co/google/gemma-4-12B)** to compose executable **[Strudel](https://strudel.cc/)** live-coding music.
 
 To keep costs predictable and quality inspectable before spending Gemini API tokens, the pipeline is strictly split into **two decoupled phases**:
 - **Phase A (`tunelm data prepare`) — Sample Acquisition, Smart Clipping, VLM Grounding & Batched Open Synthesis (\$0 Gemini API spend):** Runs on **Modal** (`L4` GPUs + CPU workers, zero Vast.ai). Acquires and cleans real audio/images/videos, trims dead/noisy intros into bar-aligned **20s–40s** clips, runs `PySceneDetect` + strict `htdemucs` vocal/continuity gating, clusters with [`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2), captions images & videos with [`Qwen/Qwen2.5-VL-7B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct), and synthesizes studio-grade instrumentals in mini-batches (`batch_size=4`) with **[`stabilityai/stable-audio-3-medium`](https://huggingface.co/stabilityai/stable-audio-3-medium)**.
@@ -17,7 +17,7 @@ To keep costs predictable and quality inspectable before spending Gemini API tok
 
 ## 1. End-to-End Architecture
 
-![TuneLM V2 End-to-End Two-Phase Architecture](diagrams/00_end_to_end_architecture.drawio.svg)
+![TuneVLM End-to-End Two-Phase Architecture](diagrams/00_end_to_end_architecture.drawio.svg)
 
 ### Repository & Configuration Map
 

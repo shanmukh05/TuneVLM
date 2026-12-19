@@ -1,4 +1,4 @@
-"""Configuration loader for TuneLM V2 post-training & frozen benchmark evaluation."""
+"""Configuration loader for TuneVLM post-training & frozen benchmark evaluation."""
 
 from __future__ import annotations
 

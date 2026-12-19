@@ -1,4 +1,4 @@
-"""Modal App for TuneLM V2 — Phase A Sample Preparation, GPU Synthesis, Verification & HF Sync.
+"""Modal App for TuneVLM — Phase A Sample Preparation, GPU Synthesis, Verification & HF Sync.
 
 Zero Vast.ai dependency. All heavy model weights and raw/intermediate media live on persistent
 Modal Volumes so your laptop stays under ~150 MB of disk usage.
@@ -443,7 +443,7 @@ def backfill_videos(
     secrets=SECRETS,
 )
 def publish_packed_to_hf(
-    repo_id: str = "code2music-omni", commit_message: str = "Update TuneLM V2 dataset"
+    repo_id: str = "code2music-omni", commit_message: str = "Update TuneVLM dataset"
 ) -> dict:
     """Push compact packed/ dataset + cost_ledger.jsonl from Modal Volume to Private HF Dataset repo."""
     from tunelm.data.pack.publish_hf import publish_to_huggingface
@@ -468,7 +468,7 @@ def run_pack_and_publish(
     tier: str = "full",
     push_hf: bool = True,
     repo_id: str = "code2music-omni",
-    commit_message: str = "Stage 07 packed Gemma 4 12B TuneLM V2 dataset",
+    commit_message: str = "Stage 07 packed Gemma 4 12B TuneVLM dataset",
 ) -> dict:
     """Run Stage 07 Gemma 4 12B student packing on Modal Volume and optionally publish to Private HF repo."""
     from tunelm.data.common.config import load_stage_config

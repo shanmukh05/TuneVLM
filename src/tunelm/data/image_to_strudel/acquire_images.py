@@ -95,7 +95,7 @@ def acquire_candidate_images(cfg: dict[str, Any]) -> dict[str, Any]:
     cand_dir.mkdir(parents=True, exist_ok=True)
 
     session = requests.Session()
-    session.headers.update({"User-Agent": "TuneLM-V2-DatasetPrep/2.0"})
+    session.headers.update({"User-Agent": "TuneVLM-DatasetPrep/2.0"})
 
     items: list[SourceItem] = []
     source_stats: dict[str, int] = {}

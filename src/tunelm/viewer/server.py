@@ -1,4 +1,4 @@
-"""FastAPI backend for the TuneLM V2 Advanced Multimodal Dataset Viewer & QA Studio."""
+"""FastAPI backend for the TuneVLM Advanced Multimodal Dataset Viewer & QA Studio."""
 
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ def create_viewer_app(
     render_cache.mkdir(parents=True, exist_ok=True)
     modal_lru = (Path.cwd() / ".cache" / "viewer-modal-media").resolve()
 
-    app = FastAPI(title="TuneLM V2 Dataset QA Studio", docs_url="/api/docs")
+    app = FastAPI(title="TuneVLM Dataset QA Studio", docs_url="/api/docs")
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

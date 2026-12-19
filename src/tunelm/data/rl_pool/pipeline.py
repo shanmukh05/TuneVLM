@@ -217,7 +217,7 @@ def _acquire_rl_image_items(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     session = requests.Session()
-    session.headers.update({"User-Agent": "TuneLM-V2-RLPool/2.0"})
+    session.headers.update({"User-Agent": "TuneVLM-RLPool/2.0"})
 
     # Allocate proportional quotas across sources, ensuring total >= target_n
     active_sources = [(k, v) for k, v in sources.items() if float(v.get("share", 0.0)) > 0]
