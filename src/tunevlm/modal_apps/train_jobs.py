@@ -157,6 +157,7 @@ def _build_base_train_image() -> modal.Image:
                 copy=True,
             )
             .run_commands("cd /app && npm ci --omit=dev")
+            .pip_install("pyarrow>=18.0.0,<21.0.0", "numpy>=1.26.4,<2.0")
         )
         prompts_csv = REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
         if prompts_csv.is_file():
