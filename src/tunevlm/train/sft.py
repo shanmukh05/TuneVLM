@@ -355,8 +355,9 @@ def _make_tunevlm_trainer(
             if precomputed_lengths is not None:
                 from transformers.trainer_pt_utils import LengthGroupedSampler
 
+                # Group lengths at microbatch granularity so each grad-accum step mixes modalities smoothly
                 return LengthGroupedSampler(
-                    self.args.train_batch_size * self.args.gradient_accumulation_steps,
+                    self.args.train_batch_size,
                     dataset=train_dataset or self.train_dataset,
                     lengths=precomputed_lengths,
                 )
