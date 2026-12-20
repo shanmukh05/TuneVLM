@@ -217,6 +217,180 @@ class _ListDataset:
         return self.rows[idx]
 
 
+def _build_sft_dry_run_report(
+    cfg: dict[str, Any],
+    *,
+    rows: list[dict[str, Any]],
+    train_jsonl: Path,
+    mod_counts: dict[str, int],
+    resume_adapter: Path | None,
+    out_dir: Path,
+) -> dict[str, Any]:
+    data_root = Path(cfg["paths"]["data_root"])
+    hf_repo = cfg["paths"].get("hf_dataset_repo")
+    vcfg = cfg.get("video", {})
+    checked = 0
+    sample_msgs = []
+    seen_mods: set[str] = set()
+    for row in rows:
+        mod = str(row.get("modality", ""))
+        if mod in seen_mods and checked >= 12:
+            continue
+        msgs = example_to_gemma4_messages(
+            row,
+            data_root=data_root,
+            system_prompt=cfg.get("system_prompt", ""),
+            prefer_mp4=bool(vcfg.get("prefer_mp4", False)),
+            max_video_frames=int(vcfg.get("max_frames", 24)),
+            include_target_assistant=True,
+            hf_dataset_repo=hf_repo,
+        )
+        seen_mods.add(mod)
+        checked += 1
+        if len(sample_msgs) < 4:
+            last_asst = msgs[-1]
+            sample_msgs.append(
+                {
+                    "example_id": row.get("example_id"),
+                    "modality": mod,
+                    "num_turns": len(msgs),
+                    "has_reasoning_content": bool(last_asst.get("reasoning_content")),
+                    "target_code_chars": len(str(last_asst.get("content") or "")),
+                }
+            )
+    return {
+        "dry_run": True,
+        "stage_name": cfg["stage_name"],
+        "base_model_id": cfg["model"]["base_model_id"],
+        "dataset_file": str(train_jsonl),
+        "total_rows": len(rows),
+        "modality_counts": mod_counts,
+        "resume_adapter": str(resume_adapter) if resume_adapter else None,
+        "output_dir": str(out_dir),
+        "validated_samples": checked,
+        "sample_preview": sample_msgs,
+    }
+
+
+def _build_sft_training_args(
+    tcfg: dict[str, Any],
+    *,
+    out_dir: Path,
+    run_name: str,
+    report_to: str,
+    smoke_steps: int | None,
+) -> Any:
+    import inspect
+
+    from transformers import TrainingArguments
+
+    max_steps = int(smoke_steps) if smoke_steps is not None else int(tcfg.get("max_steps", -1))
+    num_workers = int(tcfg.get("dataloader_num_workers", 4))
+    ta_kwargs: dict[str, Any] = {
+        "output_dir": str(out_dir),
+        "run_name": run_name,
+        "num_train_epochs": float(tcfg.get("num_train_epochs", 2.0)),
+        "max_steps": max_steps,
+        "per_device_train_batch_size": int(tcfg.get("per_device_train_batch_size", 1)),
+        "gradient_accumulation_steps": int(tcfg.get("gradient_accumulation_steps", 16)),
+        "learning_rate": float(tcfg.get("learning_rate", 2.0e-4)),
+        "lr_scheduler_type": str(tcfg.get("lr_scheduler_type", "cosine")),
+        "weight_decay": float(tcfg.get("weight_decay", 0.01)),
+        "max_grad_norm": float(tcfg.get("max_grad_norm", 1.0)),
+        "bf16": bool(tcfg.get("bf16", True)),
+        "optim": str(tcfg.get("optim", "adamw_torch_fused")),
+        "logging_steps": int(tcfg.get("logging_steps", 10)),
+        "save_strategy": str(tcfg.get("save_strategy", "steps")),
+        "save_steps": int(tcfg.get("save_steps", 100)),
+        "save_total_limit": int(tcfg.get("save_total_limit", 3)),
+        "dataloader_num_workers": num_workers,
+        "dataloader_pin_memory": bool(tcfg.get("dataloader_pin_memory", True)),
+        "remove_unused_columns": False,
+        "report_to": report_to,
+        "seed": int(tcfg.get("seed", 2026)),
+    }
+    ta_sig = inspect.signature(TrainingArguments.__init__).parameters
+    if num_workers > 0:
+        if "dataloader_persistent_workers" in ta_sig:
+            ta_kwargs["dataloader_persistent_workers"] = bool(tcfg.get("dataloader_persistent_workers", True))
+        if "dataloader_prefetch_factor" in ta_sig and tcfg.get("dataloader_prefetch_factor") is not None:
+            ta_kwargs["dataloader_prefetch_factor"] = int(tcfg["dataloader_prefetch_factor"])
+    warmup_val = float(tcfg.get("warmup_ratio", 0.05))
+    ta_kwargs["warmup_ratio" if "warmup_ratio" in ta_sig else "warmup_steps"] = warmup_val
+    return TrainingArguments(**ta_kwargs)
+
+
+def _build_liger_flce(model: Any, enabled: bool) -> tuple[Any | None, Any | None]:
+    if not enabled:
+        return None, None
+    try:
+        from liger_kernel.transformers import LigerFusedLinearCrossEntropyLoss
+
+        softcap = getattr(model.config.get_text_config(), "final_logit_softcapping", None)
+        flce_mean = LigerFusedLinearCrossEntropyLoss(ignore_index=-100, softcap=softcap, reduction="mean")
+        flce_sum = LigerFusedLinearCrossEntropyLoss(ignore_index=-100, softcap=softcap, reduction="sum")
+        print(f"[liger] Enabled LigerFusedLinearCrossEntropyLoss (softcap={softcap})", flush=True)
+        return flce_mean, flce_sum
+    except Exception as exc:
+        print(f"[liger] LigerFusedLinearCrossEntropyLoss unavailable ({exc}); using standard CE.", flush=True)
+        return None, None
+
+
+def _make_tunevlm_trainer(
+    *,
+    model: Any,
+    train_args: Any,
+    rows: list[dict[str, Any]],
+    collator: Any,
+    callbacks: list[Any],
+    precomputed_lengths: list[int] | None,
+    liger_flce: tuple[Any | None, Any | None],
+) -> Any:
+    from transformers import Trainer
+
+    flce_mean, flce_sum = liger_flce
+
+    class _TuneVLMTrainer(Trainer):
+        def _get_train_sampler(self, train_dataset=None):
+            if precomputed_lengths is not None:
+                from transformers.trainer_pt_utils import LengthGroupedSampler
+
+                return LengthGroupedSampler(
+                    self.args.train_batch_size * self.args.gradient_accumulation_steps,
+                    dataset=train_dataset or self.train_dataset,
+                    lengths=precomputed_lengths,
+                )
+            return super()._get_train_sampler(train_dataset)
+
+        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+            if flce_mean is None or return_outputs or "labels" not in inputs:
+                return super().compute_loss(
+                    model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch
+                )
+            base = model.get_base_model() if hasattr(model, "get_base_model") else model
+            if not (hasattr(base, "model") and hasattr(base, "lm_head")):
+                return super().compute_loss(
+                    model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch
+                )
+            labels = inputs["labels"]
+            outputs = base.model(**{k: v for k, v in inputs.items() if k != "labels"})
+            hidden = outputs.last_hidden_state
+            shift_hidden = hidden[..., :-1, :].contiguous().view(-1, hidden.size(-1))
+            shift_labels = labels[..., 1:].contiguous().view(-1)
+            weight = base.lm_head.weight
+            if num_items_in_batch is not None:
+                return flce_sum(weight, shift_hidden, shift_labels) / num_items_in_batch
+            return flce_mean(weight, shift_hidden, shift_labels)
+
+    return _TuneVLMTrainer(
+        model=model,
+        args=train_args,
+        train_dataset=_ListDataset(rows),
+        data_collator=collator,
+        callbacks=callbacks,
+    )
+
+
 def run_sft_stage(
     cfg: dict[str, Any],
     *,
@@ -259,50 +433,14 @@ def run_sft_stage(
     )
 
     if dry_run:
-        # Validate formatting + media resolution on a stratified sample without loading model weights
-        checked = 0
-        sample_msgs = []
-        seen_mods: set[str] = set()
-        for r in rows:
-            m = str(r.get("modality", ""))
-            if m in seen_mods and checked >= 12:
-                continue
-            msgs = example_to_gemma4_messages(
-                r,
-                data_root=data_root,
-                system_prompt=cfg.get("system_prompt", ""),
-                prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
-                max_video_frames=int(vcfg.get("max_frames", 24)),
-                include_target_assistant=True,
-                hf_dataset_repo=hf_repo,
-            )
-            seen_mods.add(m)
-            checked += 1
-            if len(sample_msgs) < 4:
-                last_asst = msgs[-1]
-                sample_msgs.append(
-                    {
-                        "example_id": r.get("example_id"),
-                        "modality": m,
-                        "num_turns": len(msgs),
-                        "has_reasoning_content": bool(last_asst.get("reasoning_content")),
-                        "target_code_chars": len(str(last_asst.get("content") or "")),
-                    }
-                )
-        return {
-            "dry_run": True,
-            "stage_name": cfg["stage_name"],
-            "base_model_id": cfg["model"]["base_model_id"],
-            "dataset_file": str(train_jsonl),
-            "total_rows": len(rows),
-            "modality_counts": mod_counts,
-            "resume_adapter": str(resume_adapter) if resume_adapter else None,
-            "output_dir": str(out_dir),
-            "validated_samples": checked,
-            "sample_preview": sample_msgs,
-        }
-
-    from transformers import Trainer, TrainingArguments
+        return _build_sft_dry_run_report(
+            cfg,
+            rows=rows,
+            train_jsonl=train_jsonl,
+            mod_counts=mod_counts,
+            resume_adapter=resume_adapter,
+            out_dir=out_dir,
+        )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     model, processor = _load_gemma4_model_and_processor(
@@ -318,7 +456,7 @@ def run_sft_stage(
         data_root=data_root,
         system_prompt=cfg.get("system_prompt", ""),
         max_seq_length=int(tcfg.get("max_seq_length", 4096)),
-        prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
+        prefer_mp4=bool(vcfg.get("prefer_mp4", False)),
         max_video_frames=int(vcfg.get("max_frames", 24)),
         enable_thinking=bool(cfg["model"].get("enable_thinking", True)),
         mask_prompt_and_earlier_turns=bool(tcfg.get("mask_prompt_and_earlier_turns", True)),
@@ -331,134 +469,33 @@ def run_sft_stage(
         run_name=f"tunevlm-{cfg['stage_name']}",
         is_smoke=is_smoke,
     )
-    import inspect
-
-    max_steps = int(smoke_steps) if smoke_steps is not None else int(tcfg.get("max_steps", -1))
-    ta_kwargs: dict[str, Any] = {
-        "output_dir": str(out_dir),
-        "run_name": run_name,
-        "num_train_epochs": float(tcfg.get("num_train_epochs", 2.0)),
-        "max_steps": max_steps,
-        "per_device_train_batch_size": int(tcfg.get("per_device_train_batch_size", 1)),
-        "gradient_accumulation_steps": int(tcfg.get("gradient_accumulation_steps", 16)),
-        "learning_rate": float(tcfg.get("learning_rate", 2.0e-4)),
-        "lr_scheduler_type": str(tcfg.get("lr_scheduler_type", "cosine")),
-        "weight_decay": float(tcfg.get("weight_decay", 0.01)),
-        "max_grad_norm": float(tcfg.get("max_grad_norm", 1.0)),
-        "bf16": bool(tcfg.get("bf16", True)),
-        "optim": str(tcfg.get("optim", "adamw_torch_fused")),
-        "logging_steps": int(tcfg.get("logging_steps", 10)),
-        "save_strategy": str(tcfg.get("save_strategy", "steps")),
-        "save_steps": int(tcfg.get("save_steps", 100)),
-        "save_total_limit": int(tcfg.get("save_total_limit", 3)),
-        "dataloader_num_workers": int(tcfg.get("dataloader_num_workers", 4)),
-        "dataloader_pin_memory": bool(tcfg.get("dataloader_pin_memory", True)),
-        "remove_unused_columns": False,  # Mandatory for multimodal collators!
-        "report_to": report_to,
-        "seed": int(tcfg.get("seed", 2026)),
-    }
-    ta_sig = inspect.signature(TrainingArguments.__init__).parameters
-    num_workers = int(tcfg.get("dataloader_num_workers", 4))
-    if num_workers > 0:
-        if "dataloader_persistent_workers" in ta_sig:
-            ta_kwargs["dataloader_persistent_workers"] = bool(tcfg.get("dataloader_persistent_workers", True))
-        if "dataloader_prefetch_factor" in ta_sig and tcfg.get("dataloader_prefetch_factor") is not None:
-            ta_kwargs["dataloader_prefetch_factor"] = int(tcfg["dataloader_prefetch_factor"])
-    warmup_val = float(tcfg.get("warmup_ratio", 0.05))
-    if "warmup_ratio" in ta_sig:
-        ta_kwargs["warmup_ratio"] = warmup_val
-    else:
-        ta_kwargs["warmup_steps"] = warmup_val
-    train_args = TrainingArguments(**ta_kwargs)
-
-    # Precompute sequence lengths for length-grouped multimodal batching
-    want_group_by_len = bool(tcfg.get("group_by_length", True))
+    train_args = _build_sft_training_args(
+        tcfg,
+        out_dir=out_dir,
+        run_name=run_name,
+        report_to=report_to,
+        smoke_steps=smoke_steps,
+    )
     max_vid_frames = int(vcfg.get("max_frames", 24))
     precomputed_lengths = (
         [estimate_row_token_length(r, max_video_frames=max_vid_frames) for r in rows]
-        if want_group_by_len
+        if bool(tcfg.get("group_by_length", True))
         else None
     )
+    liger_flce = _build_liger_flce(model, bool(cfg["model"].get("use_liger_kernel", True)))
 
-    # Setup Liger Fused Linear Cross-Entropy (never materializes 262k-vocab fp32 logits!)
-    want_liger_flce = bool(cfg["model"].get("use_liger_kernel", True))
-    liger_flce_mean = None
-    liger_flce_sum = None
-    if want_liger_flce:
-        try:
-            from liger_kernel.transformers import LigerFusedLinearCrossEntropyLoss
-
-            softcap = getattr(model.config.get_text_config(), "final_logit_softcapping", None)
-            liger_flce_mean = LigerFusedLinearCrossEntropyLoss(
-                ignore_index=-100,
-                softcap=softcap,
-                reduction="mean",
-            )
-            liger_flce_sum = LigerFusedLinearCrossEntropyLoss(
-                ignore_index=-100,
-                softcap=softcap,
-                reduction="sum",
-            )
-            print(f"[liger] Enabled LigerFusedLinearCrossEntropyLoss (softcap={softcap})", flush=True)
-        except Exception as exc:
-            print(f"[liger] LigerFusedLinearCrossEntropyLoss unavailable ({exc}); using standard CE.", flush=True)
-
-    class _TuneVLMTrainer(Trainer):
-        def _get_train_sampler(self, train_dataset=None):
-            if precomputed_lengths is not None:
-                from transformers.trainer_pt_utils import LengthGroupedSampler
-
-                return LengthGroupedSampler(
-                    self.args.train_batch_size * self.args.gradient_accumulation_steps,
-                    dataset=train_dataset or self.train_dataset,
-                    lengths=precomputed_lengths,
-                )
-            return super()._get_train_sampler(train_dataset)
-
-        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
-            if liger_flce_mean is None or return_outputs or "labels" not in inputs:
-                return super().compute_loss(
-                    model,
-                    inputs,
-                    return_outputs=return_outputs,
-                    num_items_in_batch=num_items_in_batch,
-                )
-            # Unwrap PeftModel -> base Gemma4UnifiedForConditionalGeneration (LoRA hooks remain active on .model!)
-            base = model.get_base_model() if hasattr(model, "get_base_model") else model
-            if not (hasattr(base, "model") and hasattr(base, "lm_head")):
-                return super().compute_loss(
-                    model,
-                    inputs,
-                    return_outputs=return_outputs,
-                    num_items_in_batch=num_items_in_batch,
-                )
-            labels = inputs["labels"]
-            fwd_inputs = {k: v for k, v in inputs.items() if k != "labels"}
-            outputs = base.model(**fwd_inputs)
-            hidden = outputs.last_hidden_state
-            shift_hidden = hidden[..., :-1, :].contiguous().view(-1, hidden.size(-1))
-            shift_labels = labels[..., 1:].contiguous().view(-1)
-            weight = base.lm_head.weight
-            if num_items_in_batch is not None:
-                loss = liger_flce_sum(weight, shift_hidden, shift_labels) / num_items_in_batch
-            else:
-                loss = liger_flce_mean(weight, shift_hidden, shift_labels)
-            return loss
-
-    callbacks = []
     vol_cb = build_volume_commit_callback(on_checkpoint_save)
-    if vol_cb is not None:
-        callbacks.append(vol_cb)
-
-    trainer = _TuneVLMTrainer(
+    callbacks = [vol_cb] if vol_cb is not None else []
+    trainer = _make_tunevlm_trainer(
         model=model,
-        args=train_args,
-        train_dataset=_ListDataset(rows),
-        data_collator=collator,
+        train_args=train_args,
+        rows=rows,
+        collator=collator,
         callbacks=callbacks,
+        precomputed_lengths=precomputed_lengths,
+        liger_flce=liger_flce,
     )
 
-    # Auto-resume from latest checkpoint-* inside out_dir if interrupted mid-run
     existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
     resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
     if resume_from_ckpt:
@@ -485,6 +522,7 @@ def run_sft_stage(
     if bool(tcfg.get("merge_on_complete", False)) and not is_smoke:
         del trainer, model
         import gc
+
         import torch
 
         gc.collect()

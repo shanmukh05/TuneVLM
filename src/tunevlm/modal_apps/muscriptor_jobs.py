@@ -138,6 +138,7 @@ def transcribe_stage_on_volume(
     import torch
     from muscriptor.transcription_model import TranscriptionModel
     from muscriptor.utils.midi import ExportOptions
+
     from tunevlm.data.common.midi_sheet import build_aligned_midi_sheet
 
     data_root = Path("/vol/tunelm-v2-data")

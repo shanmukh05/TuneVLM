@@ -7,6 +7,7 @@ import os
 import random
 import shutil
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -87,6 +88,97 @@ def _sync_hf_metadata_only(hf_repo_id: str, meta_root: Path, *, token: str | Non
     return resolved
 
 
+_SAMPLE_SORT_KEYS: dict[str, Any] = {
+    "score_asc": lambda r: (r["best_composite_score"] is None, r["best_composite_score"] or 99.0),
+    "score_desc": lambda r: (r["best_composite_score"] is None, -(r["best_composite_score"] or -1.0)),
+    "cost_desc": lambda r: -float(r.get("total_cost_usd", 0.0)),
+    "rounds_desc": lambda r: -len(r.get("attempt_history") or []),
+    "dur_desc": lambda r: -float(r.get("duration_sec") or 0.0),
+    "dur_asc": lambda r: float(r.get("duration_sec") or 0.0),
+}
+
+
+def _brief_search_text(brief: Any) -> str:
+    if isinstance(brief, dict):
+        return str(brief.get("music_prompt", ""))
+    return str(brief or "")
+
+
+def _matches_sample_filters(
+    r: dict[str, Any],
+    *,
+    ql: str,
+    status: str,
+    source: str,
+    qa: str,
+    emotion: str,
+    min_score: float | None,
+    max_score: float | None,
+    min_dur: float | None,
+    max_dur: float | None,
+) -> bool:
+    if status and r["status"] != status:
+        return False
+    if source and r["source"] != source:
+        return False
+    if qa and r["qa"]["verdict"] != qa:
+        return False
+    if emotion and r.get("emotion_label") != emotion:
+        return False
+    sc = r.get("best_composite_score")
+    if min_score is not None and (sc is None or sc < min_score):
+        return False
+    if max_score is not None and (sc is None or sc > max_score):
+        return False
+    dur = float(r.get("duration_sec") or 0.0)
+    if min_dur is not None and dur < min_dur:
+        return False
+    if max_dur is not None and dur > max_dur:
+        return False
+    if not ql:
+        return True
+    hay = " ".join(
+        [
+            r["sample_id"],
+            r["source"],
+            str(r.get("genre_hint", "")),
+            str(r.get("emotion_label", "")),
+            str(r.get("scene_category", "")),
+            _brief_search_text(r.get("music_brief")),
+        ]
+    ).lower()
+    return ql in hay
+
+
+def _compact_sample_row(r: dict[str, Any]) -> dict[str, Any]:
+    thumb = (
+        f"/api/media/{r['image_path']}"
+        if r.get("image_path")
+        else (f"/api/media/{r['frame_paths'][0]}" if r.get("frame_paths") else None)
+    )
+    return {
+        "sample_id": r["sample_id"],
+        "stage_id": r["stage_id"],
+        "phase": r["phase"],
+        "modality": r["modality"],
+        "source": r["source"],
+        "status": r["status"],
+        "duration_sec": r["duration_sec"],
+        "est_bpm": r.get("est_bpm"),
+        "genre_hint": r.get("genre_hint", ""),
+        "emotion_label": r.get("emotion_label", ""),
+        "best_composite_score": r.get("best_composite_score"),
+        "rounds": len(r.get("attempt_history") or []),
+        "total_cost_usd": r.get("total_cost_usd", 0.0),
+        "has_audio": bool(r.get("audio_path")),
+        "has_image": bool(r.get("image_path")),
+        "num_frames": len(r.get("frame_paths") or []),
+        "num_cuts": len(r.get("scene_cuts") or []),
+        "qa": r["qa"],
+        "thumb_url": thumb,
+    }
+
+
 def create_viewer_app(
     data_root: Path,
     *,
@@ -151,93 +243,35 @@ def create_viewer_app(
         limit: int = Query(50, ge=1, le=200),
     ):
         recs = load_stage_unified_records(root, stage_id)
-        filtered = []
         ql = q.strip().lower()
-        for r in recs:
-            if status and r["status"] != status:
-                continue
-            if source and r["source"] != source:
-                continue
-            if qa and r["qa"]["verdict"] != qa:
-                continue
-            if emotion and r.get("emotion_label") != emotion:
-                continue
-            sc = r.get("best_composite_score")
-            if min_score is not None and (sc is None or sc < min_score):
-                continue
-            if max_score is not None and (sc is None or sc > max_score):
-                continue
-            dur = float(r.get("duration_sec") or 0.0)
-            if min_dur is not None and dur < min_dur:
-                continue
-            if max_dur is not None and dur > max_dur:
-                continue
-            if ql:
-                hay = " ".join(
-                    [
-                        r["sample_id"],
-                        r["source"],
-                        str(r.get("genre_hint", "")),
-                        str(r.get("emotion_label", "")),
-                        str(r.get("scene_category", "")),
-                        str((r.get("music_brief") or {}).get("music_prompt", "")),
-                    ]
-                ).lower()
-                if ql not in hay:
-                    continue
-            filtered.append(r)
-
-        if sort == "score_asc":
-            filtered.sort(
-                key=lambda r: (r["best_composite_score"] is None, r["best_composite_score"] or 99.0)
+        filtered = [
+            r
+            for r in recs
+            if _matches_sample_filters(
+                r,
+                ql=ql,
+                status=status,
+                source=source,
+                qa=qa,
+                emotion=emotion,
+                min_score=min_score,
+                max_score=max_score,
+                min_dur=min_dur,
+                max_dur=max_dur,
             )
-        elif sort == "score_desc":
-            filtered.sort(
-                key=lambda r: (
-                    r["best_composite_score"] is None,
-                    -(r["best_composite_score"] or -1.0),
-                )
-            )
-        elif sort == "cost_desc":
-            filtered.sort(key=lambda r: -float(r.get("total_cost_usd", 0.0)))
-        elif sort == "rounds_desc":
-            filtered.sort(key=lambda r: -len(r.get("attempt_history") or []))
-        elif sort == "dur_desc":
-            filtered.sort(key=lambda r: -float(r.get("duration_sec") or 0.0))
-        elif sort == "dur_asc":
-            filtered.sort(key=lambda r: float(r.get("duration_sec") or 0.0))
-        elif sort == "random":
-            random.Random(seed).shuffle(filtered)
-
-        total = len(filtered)
-        page = filtered[offset : offset + limit]
-        compact = [
-            {
-                "sample_id": r["sample_id"],
-                "stage_id": r["stage_id"],
-                "phase": r["phase"],
-                "modality": r["modality"],
-                "source": r["source"],
-                "status": r["status"],
-                "duration_sec": r["duration_sec"],
-                "est_bpm": r.get("est_bpm"),
-                "genre_hint": r.get("genre_hint", ""),
-                "emotion_label": r.get("emotion_label", ""),
-                "best_composite_score": r.get("best_composite_score"),
-                "rounds": len(r.get("attempt_history") or []),
-                "total_cost_usd": r.get("total_cost_usd", 0.0),
-                "has_audio": bool(r.get("audio_path")),
-                "has_image": bool(r.get("image_path")),
-                "num_frames": len(r.get("frame_paths") or []),
-                "num_cuts": len(r.get("scene_cuts") or []),
-                "qa": r["qa"],
-                "thumb_url": f"/api/media/{r['image_path']}"
-                if r.get("image_path")
-                else (f"/api/media/{r['frame_paths'][0]}" if r.get("frame_paths") else None),
-            }
-            for r in page
         ]
-        return {"total": total, "offset": offset, "limit": limit, "items": compact}
+        if sort == "random":
+            random.Random(seed).shuffle(filtered)
+        elif sort in _SAMPLE_SORT_KEYS:
+            filtered.sort(key=_SAMPLE_SORT_KEYS[sort])
+
+        page = filtered[offset : offset + limit]
+        return {
+            "total": len(filtered),
+            "offset": offset,
+            "limit": limit,
+            "items": [_compact_sample_row(r) for r in page],
+        }
 
     @app.get("/api/stages/{stage_id}/samples/{sample_id}")
     def get_sample_detail(stage_id: str, sample_id: str):

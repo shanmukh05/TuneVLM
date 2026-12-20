@@ -104,6 +104,7 @@ def sync_eval_media_to_local(
         if hf_repo:
             try:
                 import shutil
+
                 from huggingface_hub import hf_hub_download
 
                 cached = Path(

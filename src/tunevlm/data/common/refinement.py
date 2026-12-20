@@ -25,7 +25,6 @@ from tunevlm.data.common.schemas import (
 )
 from tunevlm.strudel.renderer import render_strudel_wav
 
-
 _AUDIT_LOCK = threading.Lock()
 
 

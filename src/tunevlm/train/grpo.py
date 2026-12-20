@@ -124,6 +124,131 @@ def _start_local_vllm_server(
     raise TimeoutError(f"trl vllm-serve did not become healthy at {health_url} within {startup_timeout_sec}s")
 
 
+def _setup_grpo_vllm(
+    gcfg: dict[str, Any], merged_model_path: Path
+) -> tuple[bool, str, str, int, subprocess.Popen[Any] | None, Any]:
+    """Configure TRL vLLM rollout server (GPU 0 -> vLLM, GPU 1 -> trainer) with safe fallbacks."""
+    import torch
+
+    want_vllm = bool(gcfg.get("use_vllm", True))
+    vllm_mode = str(gcfg.get("vllm_mode", "server"))
+    vllm_host = str(gcfg.get("vllm_server_host", "127.0.0.1"))
+    vllm_port = int(gcfg.get("vllm_server_port", 8000))
+    if not want_vllm:
+        return False, vllm_mode, vllm_host, vllm_port, None, "auto"
+
+    try:
+        import vllm  # noqa: F401
+    except Exception as exc:
+        print(f"[grpo] vLLM not installed ({exc}); falling back to HF generate().", flush=True)
+        return False, vllm_mode, vllm_host, vllm_port, None, "auto"
+
+    if vllm_mode != "server":
+        return True, vllm_mode, vllm_host, vllm_port, None, "auto"
+
+    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    if n_gpus < 2:
+        print(f"[grpo] Only {n_gpus} GPU visible; switching vllm_mode from 'server' -> 'colocate'.", flush=True)
+        return True, "colocate", vllm_host, vllm_port, None, "auto"
+
+    proc = _start_local_vllm_server(
+        model_path=str(merged_model_path),
+        host=vllm_host,
+        port=vllm_port,
+        gpu_id=0,
+        gpu_memory_utilization=float(gcfg.get("vllm_gpu_memory_utilization", 0.85)),
+        max_model_len=int(gcfg.get("vllm_max_model_len", 6144)),
+    )
+    torch.cuda.set_device(1)
+    return True, "server", vllm_host, vllm_port, proc, {"": 1}
+
+
+def _load_grpo_policy_model(cfg: dict[str, Any], merged_model_path: Path, device_map: Any) -> Any:
+    import torch
+    from transformers import AutoModelForMultimodalLM
+
+    if bool(cfg["model"].get("use_liger_kernel", True)):
+        _maybe_patch_liger_gemma4()
+    torch_dtype = torch.bfloat16 if str(cfg["model"].get("dtype", "bfloat16")) == "bfloat16" else torch.float16
+    attn_impl = _resolve_attn_implementation(cfg["model"].get("attn_implementation"))
+    try:
+        model = AutoModelForMultimodalLM.from_pretrained(
+            str(merged_model_path), dtype=torch_dtype, device_map=device_map, attn_implementation=attn_impl
+        )
+        print(f"[grpo] Loaded {merged_model_path} with attn_implementation={attn_impl}", flush=True)
+    except Exception as exc:
+        if attn_impl == "sdpa":
+            raise
+        print(f"[grpo] attn_implementation={attn_impl!r} unavailable ({exc}); falling back to 'sdpa'.")
+        model = AutoModelForMultimodalLM.from_pretrained(
+            str(merged_model_path), dtype=torch_dtype, device_map=device_map, attn_implementation="sdpa"
+        )
+    model.config.use_cache = False
+    return model
+
+
+def _build_grpo_config(
+    cfg: dict[str, Any],
+    *,
+    out_dir: Path,
+    run_name: str,
+    report_to: str,
+    smoke_steps: int | None,
+    want_vllm: bool,
+    vllm_mode: str,
+    vllm_host: str,
+    vllm_port: int,
+) -> Any:
+    import inspect
+
+    from trl import GRPOConfig
+
+    gcfg = cfg["grpo"]
+    max_steps = int(smoke_steps) if smoke_steps is not None else int(gcfg.get("max_steps", 300))
+    grpo_kwargs: dict[str, Any] = {
+        "output_dir": str(out_dir),
+        "run_name": run_name,
+        "max_steps": max_steps,
+        "per_device_train_batch_size": int(gcfg.get("per_device_train_batch_size", 1)),
+        "gradient_accumulation_steps": int(gcfg.get("gradient_accumulation_steps", 8)),
+        "num_generations": int(gcfg.get("num_generations", 6)),
+        "max_prompt_length": int(gcfg.get("max_prompt_length", 2560)),
+        "max_completion_length": int(gcfg.get("max_completion_length", 3072)),
+        "learning_rate": float(gcfg.get("learning_rate", 5.0e-6)),
+        "lr_scheduler_type": str(gcfg.get("lr_scheduler_type", "cosine")),
+        "beta": float(gcfg.get("beta", 0.04)),
+        "temperature": float(gcfg.get("temperature", 1.0)),
+        "top_p": float(gcfg.get("top_p", 0.95)),
+        "top_k": int(gcfg.get("top_k", 64)),
+        "bf16": bool(gcfg.get("bf16", True)),
+        "logging_steps": int(gcfg.get("logging_steps", 5)),
+        "save_steps": int(gcfg.get("save_steps", 50)),
+        "save_total_limit": int(gcfg.get("save_total_limit", 4)),
+        "remove_unused_columns": False,
+        "report_to": report_to,
+        "seed": int(gcfg.get("seed", 2026)),
+    }
+    sig = inspect.signature(GRPOConfig.__init__).parameters
+    warmup_val = float(gcfg.get("warmup_ratio", 0.05))
+    grpo_kwargs["warmup_ratio" if "warmup_ratio" in sig else "warmup_steps"] = warmup_val
+    if "chat_template_kwargs" in sig:
+        grpo_kwargs["chat_template_kwargs"] = {
+            "enable_thinking": bool(cfg["model"].get("enable_thinking", True))
+        }
+    if want_vllm and "use_vllm" in sig:
+        grpo_kwargs["use_vllm"] = True
+        if "vllm_mode" in sig:
+            grpo_kwargs["vllm_mode"] = vllm_mode
+        if vllm_mode == "server":
+            if "vllm_server_host" in sig:
+                grpo_kwargs["vllm_server_host"] = vllm_host
+            if "vllm_server_port" in sig:
+                grpo_kwargs["vllm_server_port"] = vllm_port
+        elif "vllm_gpu_memory_utilization" in sig:
+            grpo_kwargs["vllm_gpu_memory_utilization"] = 0.35
+    return GRPOConfig(**grpo_kwargs)
+
+
 def run_grpo_stage(
     cfg: dict[str, Any],
     *,
@@ -195,85 +320,24 @@ def run_grpo_stage(
 
     import torch
     from peft import LoraConfig
-    from transformers import AutoModelForMultimodalLM, AutoProcessor
-    from trl import GRPOConfig, GRPOTrainer
+    from transformers import AutoProcessor
+    from trl import GRPOTrainer
 
     out_dir.mkdir(parents=True, exist_ok=True)
     token = os.environ.get("HF_TOKEN")
     processor = AutoProcessor.from_pretrained(str(merged_model_path), token=token)
-    if hasattr(processor, "video_processor") and processor.video_processor is not None:
-        if not bool(vcfg.get("prefer_mp4", False)):
-            if hasattr(processor.video_processor, "do_sample_frames"):
-                processor.video_processor.do_sample_frames = False
-        elif hasattr(processor.video_processor, "num_frames"):
-            processor.video_processor.num_frames = int(vcfg.get("max_frames", 24))
+    vp = getattr(processor, "video_processor", None)
+    if vp is not None:
+        if not bool(vcfg.get("prefer_mp4", False)) and hasattr(vp, "do_sample_frames"):
+            vp.do_sample_frames = False
+        elif hasattr(vp, "num_frames"):
+            vp.num_frames = int(vcfg.get("max_frames", 24))
 
-    dtype_name = str(cfg["model"].get("dtype", "bfloat16"))
-    torch_dtype = torch.bfloat16 if dtype_name == "bfloat16" else torch.float16
-
-    want_vllm = bool(gcfg.get("use_vllm", True))
-    vllm_mode = str(gcfg.get("vllm_mode", "server"))
-    vllm_host = str(gcfg.get("vllm_server_host", "127.0.0.1"))
-    vllm_port = int(gcfg.get("vllm_server_port", 8000))
-    vllm_proc: subprocess.Popen[Any] | None = None
-    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
-
-    if want_vllm:
-        try:
-            import vllm  # noqa: F401
-        except Exception as exc:
-            print(f"[grpo] vLLM not installed ({exc}); falling back to HF generate().", flush=True)
-            want_vllm = False
-
-    if want_vllm and vllm_mode == "server":
-        if n_gpus >= 2:
-            # Pin vLLM server to GPU 0 and GRPO trainer to GPU 1 (zero VRAM contention!)
-            vllm_proc = _start_local_vllm_server(
-                model_path=str(merged_model_path),
-                host=vllm_host,
-                port=vllm_port,
-                gpu_id=0,
-                gpu_memory_utilization=float(gcfg.get("vllm_gpu_memory_utilization", 0.85)),
-                max_model_len=int(gcfg.get("vllm_max_model_len", 6144)),
-            )
-            torch.cuda.set_device(1)
-            device_map: Any = {"": 1}
-        else:
-            print(
-                f"[grpo] Only {n_gpus} GPU visible; switching vllm_mode from 'server' -> 'colocate'.",
-                flush=True,
-            )
-            vllm_mode = "colocate"
-            device_map = "auto"
-    else:
-        device_map = "auto"
-
+    want_vllm, vllm_mode, vllm_host, vllm_port, vllm_proc, device_map = _setup_grpo_vllm(
+        gcfg, merged_model_path
+    )
     try:
-        if bool(cfg["model"].get("use_liger_kernel", True)):
-            _maybe_patch_liger_gemma4()
-
-        attn_impl = _resolve_attn_implementation(cfg["model"].get("attn_implementation"))
-        try:
-            model = AutoModelForMultimodalLM.from_pretrained(
-                str(merged_model_path),
-                dtype=torch_dtype,
-                device_map=device_map,
-                attn_implementation=attn_impl,
-            )
-            print(f"[grpo] Loaded {merged_model_path} with attn_implementation={attn_impl}", flush=True)
-        except Exception as exc:
-            if attn_impl != "sdpa":
-                print(f"[grpo] attn_implementation={attn_impl!r} unavailable ({exc}); falling back to 'sdpa'.")
-                model = AutoModelForMultimodalLM.from_pretrained(
-                    str(merged_model_path),
-                    dtype=torch_dtype,
-                    device_map=device_map,
-                    attn_implementation="sdpa",
-                )
-            else:
-                raise
-        model.config.use_cache = False
-
+        model = _load_grpo_policy_model(cfg, merged_model_path, device_map)
         lcfg = cfg["lora"]
         peft_cfg = LoraConfig(
             r=int(lcfg.get("r", 32)),
@@ -283,7 +347,6 @@ def run_grpo_stage(
             target_modules=list(lcfg["target_modules"]),
             task_type="CAUSAL_LM",
         )
-
         prepared = _prepare_grpo_rows(
             raw_rows,
             data_root=data_root,
@@ -293,75 +356,29 @@ def run_grpo_stage(
             video_reward_keyframes=int(cfg["reward"].get("video_reward_keyframes", 6)),
             hf_dataset_repo=hf_repo,
         )
-        # Use map-style Python dataset to avoid PyArrow schema conflicts across mixed text/image/video prompts
         train_ds = _ListDataset(prepared)
-
         is_smoke = smoke_steps is not None
         report_to, run_name = configure_wandb_env(
-            cfg,
-            run_name=f"tunevlm-{cfg['stage_name']}",
-            is_smoke=is_smoke,
+            cfg, run_name=f"tunevlm-{cfg['stage_name']}", is_smoke=is_smoke
         )
-        max_steps = int(smoke_steps) if smoke_steps is not None else int(gcfg.get("max_steps", 300))
-        grpo_kwargs: dict[str, Any] = {
-            "output_dir": str(out_dir),
-            "run_name": run_name,
-            "max_steps": max_steps,
-            "per_device_train_batch_size": int(gcfg.get("per_device_train_batch_size", 1)),
-            "gradient_accumulation_steps": int(gcfg.get("gradient_accumulation_steps", 8)),
-            "num_generations": int(gcfg.get("num_generations", 6)),
-            "max_prompt_length": int(gcfg.get("max_prompt_length", 2560)),
-            "max_completion_length": int(gcfg.get("max_completion_length", 3072)),
-            "learning_rate": float(gcfg.get("learning_rate", 5.0e-6)),
-            "lr_scheduler_type": str(gcfg.get("lr_scheduler_type", "cosine")),
-            "beta": float(gcfg.get("beta", 0.04)),
-            "temperature": float(gcfg.get("temperature", 1.0)),
-            "top_p": float(gcfg.get("top_p", 0.95)),
-            "top_k": int(gcfg.get("top_k", 64)),
-            "bf16": bool(gcfg.get("bf16", True)),
-            "logging_steps": int(gcfg.get("logging_steps", 5)),
-            "save_steps": int(gcfg.get("save_steps", 50)),
-            "save_total_limit": int(gcfg.get("save_total_limit", 4)),
-            "remove_unused_columns": False,
-            "report_to": report_to,
-            "seed": int(gcfg.get("seed", 2026)),
-        }
-        import inspect
-
-        grpo_sig = inspect.signature(GRPOConfig.__init__).parameters
-        warmup_val = float(gcfg.get("warmup_ratio", 0.05))
-        if "warmup_ratio" in grpo_sig:
-            grpo_kwargs["warmup_ratio"] = warmup_val
-        else:
-            grpo_kwargs["warmup_steps"] = warmup_val
-        if "chat_template_kwargs" in grpo_sig:
-            grpo_kwargs["chat_template_kwargs"] = {
-                "enable_thinking": bool(cfg["model"].get("enable_thinking", True))
-            }
-        if want_vllm and "use_vllm" in grpo_sig:
-            grpo_kwargs["use_vllm"] = True
-            if "vllm_mode" in grpo_sig:
-                grpo_kwargs["vllm_mode"] = vllm_mode
-            if vllm_mode == "server":
-                if "vllm_server_host" in grpo_sig:
-                    grpo_kwargs["vllm_server_host"] = vllm_host
-                if "vllm_server_port" in grpo_sig:
-                    grpo_kwargs["vllm_server_port"] = vllm_port
-            elif "vllm_gpu_memory_utilization" in grpo_sig:
-                grpo_kwargs["vllm_gpu_memory_utilization"] = 0.35
-        grpo_args = GRPOConfig(**grpo_kwargs)
-
+        grpo_args = _build_grpo_config(
+            cfg,
+            out_dir=out_dir,
+            run_name=run_name,
+            report_to=report_to,
+            smoke_steps=smoke_steps,
+            want_vllm=want_vllm,
+            vllm_mode=vllm_mode,
+            vllm_host=vllm_host,
+            vllm_port=vllm_port,
+        )
         reward_fn = StrudelGRPORewardFunction(cfg)
-        # Fail fast if any required neural reward scorer (CLAP, Audiobox, EmbeddingGemma-2) cannot load
         reward_fn.warmup()
         if on_model_loaded is not None:
             on_model_loaded()
 
-        callbacks = []
         vol_cb = build_volume_commit_callback(on_checkpoint_save)
-        if vol_cb is not None:
-            callbacks.append(vol_cb)
-
+        callbacks = [vol_cb] if vol_cb is not None else []
         trainer = GRPOTrainer(
             model=model,
             processing_class=processor,
@@ -371,7 +388,6 @@ def run_grpo_stage(
             peft_config=peft_cfg,
             callbacks=callbacks,
         )
-
         existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
         resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
         train_result = trainer.train(resume_from_checkpoint=resume_from_ckpt)
@@ -413,7 +429,7 @@ def run_grpo_stage(
             base_model_id=str(merged_model_path),
             adapter_dir=final_adapter,
             merged_output_dir=merged_dir,
-            dtype=dtype_name,
+            dtype=str(cfg["model"].get("dtype", "bfloat16")),
         )
         summary["merged_model_dir"] = str(merged_dir)
         if on_checkpoint_save is not None:

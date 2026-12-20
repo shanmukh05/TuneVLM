@@ -546,42 +546,69 @@ def _cmd_eval_frozen(args: argparse.Namespace) -> None:
     console.print_json(json.dumps(res, indent=2))
 
 
+def _fmt_metric(val: object) -> str:
+    return f"{val:.4f}" if isinstance(val, (int, float)) else "-"
+
+
+def _print_musicprefs_leaderboard_table(run_name: str, seconds: float, rows: list[dict]) -> None:
+    if not rows:
+        return
+    tbl = Table(title=f"MusicPrefs {seconds:g}s Leaderboard ({run_name})")
+    for col in ("Model", "Source", "N", "CLAP ↑", "FAD ↓", "FAD-CLAP ↓", "MAD ↓", "CE ↑", "PQ ↑"):
+        tbl.add_column(col)
+    for r in rows:
+        tbl.add_row(
+            str(r.get("model_name", "")),
+            str(r.get("source", "")),
+            str(r.get("prompts", "")),
+            _fmt_metric(r.get("clap")),
+            _fmt_metric(r.get("fad")),
+            _fmt_metric(r.get("fad_clap")),
+            _fmt_metric(r.get("mad")),
+            _fmt_metric(r.get("audiobox_ce")),
+            _fmt_metric(r.get("audiobox_pq")),
+        )
+    console.print(tbl)
+
+
+def _build_modal_eval_musicprefs_cmd(args: argparse.Namespace) -> list[str]:
+    cmd = [
+        "modal",
+        "run",
+        "src/tunevlm/modal_apps/train_jobs.py::eval_musicprefs",
+        "--run-name",
+        args.run_name,
+        "--seconds",
+        str(args.seconds),
+    ]
+    cmd.extend(["--provider", args.provider] if args.provider else ["--engine", args.engine])
+    opt_pairs = (
+        ("--model-path", args.model),
+        ("--adapter-path", args.adapter),
+        ("--thinking-level", args.thinking_level),
+        ("--attempts", str(args.attempts) if args.attempts != 1 else None),
+        ("--concurrency", str(args.concurrency) if args.concurrency != 4 else None),
+        ("--limit", str(args.limit) if args.limit else None),
+    )
+    for flag, val in opt_pairs:
+        if val:
+            cmd.extend([flag, val])
+    for flag, enabled in (
+        ("--with-docs", args.with_docs),
+        ("--skip-generate", args.skip_generate),
+        ("--skip-score", args.skip_score),
+    ):
+        if enabled:
+            cmd.append(flag)
+    return cmd
+
+
 def _cmd_eval_musicprefs(args: argparse.Namespace) -> None:
     _load_dotenv()
     if args.modal and not args.dry_run:
         import subprocess
 
-        cmd = [
-            "modal",
-            "run",
-            "src/tunevlm/modal_apps/train_jobs.py::eval_musicprefs",
-            "--run-name",
-            args.run_name,
-            "--seconds",
-            str(args.seconds),
-        ]
-        if args.provider:
-            cmd.extend(["--provider", args.provider])
-        else:
-            cmd.extend(["--engine", args.engine])
-        if args.model:
-            cmd.extend(["--model-path", args.model])
-        if args.adapter:
-            cmd.extend(["--adapter-path", args.adapter])
-        if args.with_docs:
-            cmd.append("--with-docs")
-        if args.thinking_level:
-            cmd.extend(["--thinking-level", args.thinking_level])
-        if args.attempts != 1:
-            cmd.extend(["--attempts", str(args.attempts)])
-        if args.concurrency != 4:
-            cmd.extend(["--concurrency", str(args.concurrency)])
-        if args.limit:
-            cmd.extend(["--limit", str(args.limit)])
-        if args.skip_generate:
-            cmd.append("--skip-generate")
-        if args.skip_score:
-            cmd.append("--skip-score")
+        cmd = _build_modal_eval_musicprefs_cmd(args)
         console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
         rc = subprocess.call(cmd)
         if rc == 0 and not args.skip_score:
@@ -591,8 +618,9 @@ def _cmd_eval_musicprefs(args: argparse.Namespace) -> None:
             console.print(
                 f"[cyan]Syncing eval_results/musicprefs_{args.run_name} to {local_root}/eval_results/...[/cyan]"
             )
-            sync_res = sync_eval_run_from_modal(local_root, run_name=f"musicprefs_{args.run_name}")
-            console.print_json(json.dumps(sync_res, indent=2))
+            console.print_json(
+                json.dumps(sync_eval_run_from_modal(local_root, run_name=f"musicprefs_{args.run_name}"), indent=2)
+            )
         raise SystemExit(rc)
 
     from tunevlm.eval.musicprefs_eval import (
@@ -641,25 +669,7 @@ def _cmd_eval_musicprefs(args: argparse.Namespace) -> None:
             match_rendered=True,
             limit=args.limit,
         )
-        rows = out["leaderboard"].get("models") or []
-        if rows:
-            tbl = Table(title=f"MusicPrefs {args.seconds:g}s Leaderboard ({args.run_name})")
-            for col in ("Model", "Source", "N", "CLAP ↑", "FAD ↓", "FAD-CLAP ↓", "MAD ↓", "CE ↑", "PQ ↑"):
-                tbl.add_column(col)
-            for r in rows:
-                fmt = lambda v: f"{v:.4f}" if isinstance(v, (int, float)) else "-"
-                tbl.add_row(
-                    str(r.get("model_name", "")),
-                    str(r.get("source", "")),
-                    str(r.get("prompts", "")),
-                    fmt(r.get("clap")),
-                    fmt(r.get("fad")),
-                    fmt(r.get("fad_clap")),
-                    fmt(r.get("mad")),
-                    fmt(r.get("audiobox_ce")),
-                    fmt(r.get("audiobox_pq")),
-                )
-            console.print(tbl)
+        _print_musicprefs_leaderboard_table(args.run_name, args.seconds, out["leaderboard"].get("models") or [])
 
     console.print_json(json.dumps(out, indent=2))
 

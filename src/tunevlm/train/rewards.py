@@ -96,15 +96,16 @@ class MultimodalRewardScorer:
         if not self.enable_neural or self._warmed_up:
             return
         import torch
+
         from tunevlm.data.common.gpu_models import EmbeddingGemma2Encoder, NeuralAudioScorer
 
-        # Keep CLAP on CPU when offloading (~0.1s/WAV) so H100 VRAM stays free for Gemma 4 12B backward pass
-        clap_dev = "cpu" if self.offload_to_cpu else ("cuda" if torch.cuda.is_available() else "cpu")
+        active_cuda = f"cuda:{torch.cuda.current_device()}" if torch.cuda.is_available() else "cpu"
+        target_dev = "cpu" if self.offload_to_cpu else active_cuda
         self._audio_scorer = NeuralAudioScorer(
             enable_clap=True,
             enable_mert=False,
             enable_audiobox=True,
-            device=clap_dev,
+            device=target_dev,
         )
         try:
             self._audio_scorer._load_clap()
@@ -116,8 +117,7 @@ class MultimodalRewardScorer:
 
         try:
             # MUST use mode="all" so BOTH vision and audio towers stay loaded for visual<->audio cosine sim!
-            emb_dev = "cpu" if self.offload_to_cpu else ("cuda" if torch.cuda.is_available() else "cpu")
-            self._embedder = EmbeddingGemma2Encoder(mode="all", device=emb_dev)
+            self._embedder = EmbeddingGemma2Encoder(mode="all", device=target_dev)
         except Exception as exc:
             if self.fail_fast:
                 raise RuntimeError(f"Failed to load EmbeddingGemma-2 (mode='all') reward scorer: {exc}") from exc
@@ -125,6 +125,75 @@ class MultimodalRewardScorer:
             self._embedder = None
 
         self._warmed_up = True
+
+    def _score_audio_clap_audiobox(
+        self, items: list[dict[str, Any]], results: list[dict[str, float | None]]
+    ) -> None:
+        for idx, item in enumerate(items):
+            wav_p = item.get("wav_path")
+            if not wav_p or not Path(wav_p).is_file():
+                continue
+            metrics = AudioDiffMetrics()
+            prompt_for_clap = None if item.get("skip_clap") else item.get("prompt_text")
+            self._audio_scorer.enrich_metrics(
+                metrics,
+                ref_audio_path=None,
+                rendered_wav_path=Path(wav_p),
+                prompt_text=prompt_for_clap,
+            )
+            results[idx]["clap_text_sim"] = metrics.clap_text_sim
+            results[idx]["audiobox_ce"] = metrics.audiobox_ce
+            results[idx]["audiobox_pq"] = metrics.audiobox_pq
+
+    def _score_visual_audio_batch(
+        self, items: list[dict[str, Any]], results: list[dict[str, float | None]]
+    ) -> None:
+        """Score visual<->audio cosine sim with batched audio encoding and a single GPU swap per group."""
+        if self._embedder is None:
+            return
+        vis_targets = [
+            (idx, item, [str(p) for p in (item.get("visual_paths") or []) if Path(p).is_file()])
+            for idx, item in enumerate(items)
+            if item.get("wav_path") and Path(item["wav_path"]).is_file()
+        ]
+        vis_targets = [(idx, item, vp) for idx, item, vp in vis_targets if vp]
+        if not vis_targets:
+            return
+
+        import numpy as np
+        import torch
+
+        moved_to_cuda = False
+        try:
+            if self.offload_to_cpu and torch.cuda.is_available():
+                cuda_dev = f"cuda:{torch.cuda.current_device()}"
+                self._embedder.model.to(cuda_dev, dtype=torch.bfloat16)
+                moved_to_cuda = True
+
+            # Cache visual embeddings within a GRPO group (all G=6 rollouts share the same visual prompt!)
+            vis_emb_cache: dict[tuple[str, ...], np.ndarray] = {}
+            for _, _, vpaths in vis_targets:
+                vkey = tuple(vpaths)
+                if vkey in vis_emb_cache:
+                    continue
+                vis_convs = [[{"role": "user", "content": [{"type": "image", "url": vp}]}] for vp in vpaths]
+                v_embs = self._embedder.encode_conversations(vis_convs, batch_size=len(vis_convs))
+                v_mean = v_embs.mean(axis=0)
+                vis_emb_cache[vkey] = v_mean / max(float(np.linalg.norm(v_mean)), 1e-8)
+
+            # Batch-encode all valid rendered WAVs in one GPU pass (~4-6x faster than batch_size=1!)
+            aud_convs = [
+                [{"role": "user", "content": [{"type": "audio", "url": str(item["wav_path"])}]}]
+                for _, item, _ in vis_targets
+            ]
+            aud_embs = self._embedder.encode_conversations(aud_convs, batch_size=min(8, len(aud_convs)))
+            for (idx, _, vpaths), aud_emb in zip(vis_targets, aud_embs, strict=True):
+                sim = float(np.dot(vis_emb_cache[tuple(vpaths)], aud_emb))
+                results[idx]["visual_audio_sim"] = round(sim, 4)
+        finally:
+            if moved_to_cuda:
+                self._embedder.model.to("cpu")
+                torch.cuda.empty_cache()
 
     def score_batch_neural(
         self,
@@ -138,72 +207,9 @@ class MultimodalRewardScorer:
         ]
         if not self.enable_neural or n == 0:
             return results
-
         self.warmup()
-        import numpy as np
-        import torch
-
-        # 1. CLAP + Audiobox Aesthetics per valid WAV
-        for idx, item in enumerate(items):
-            wav_p = item.get("wav_path")
-            if not wav_p or not Path(wav_p).is_file():
-                continue
-            m = AudioDiffMetrics()
-            prompt_for_clap = None if item.get("skip_clap") else item.get("prompt_text")
-            self._audio_scorer.enrich_metrics(
-                m,
-                ref_audio_path=None,
-                rendered_wav_path=Path(wav_p),
-                prompt_text=prompt_for_clap,
-            )
-            results[idx]["clap_text_sim"] = m.clap_text_sim
-            results[idx]["audiobox_ce"] = m.audiobox_ce
-            results[idx]["audiobox_pq"] = m.audiobox_pq
-
-        # 2. Multi-frame EmbeddingGemma-2 visual <-> audio similarity (single GPU swap for whole group!)
-        vis_targets = [
-            (idx, item)
-            for idx, item in enumerate(items)
-            if item.get("wav_path")
-            and Path(item["wav_path"]).is_file()
-            and item.get("visual_paths")
-        ]
-        if vis_targets and self._embedder is not None:
-            moved_to_cuda = False
-            try:
-                if self.offload_to_cpu and torch.cuda.is_available():
-                    self._embedder.model.to("cuda", dtype=torch.bfloat16)
-                    moved_to_cuda = True
-
-                # Cache visual embeddings within a GRPO group (all G=6 rollouts share the same image/keyframes!)
-                vis_emb_cache: dict[tuple[str, ...], np.ndarray] = {}
-                for idx, item in vis_targets:
-                    vpaths = [str(p) for p in item["visual_paths"] if Path(p).is_file()]
-                    if not vpaths:
-                        continue
-                    vkey = tuple(vpaths)
-                    if vkey not in vis_emb_cache:
-                        vis_convs = [
-                            [{"role": "user", "content": [{"type": "image", "url": vp}]}]
-                            for vp in vpaths
-                        ]
-                        v_embs = self._embedder.encode_conversations(vis_convs, batch_size=len(vis_convs))
-                        # Mean normalized visual vector across 1 image or 4-6 video keyframes
-                        v_mean = v_embs.mean(axis=0)
-                        v_mean = v_mean / max(float(np.linalg.norm(v_mean)), 1e-8)
-                        vis_emb_cache[vkey] = v_mean
-
-                    aud_emb = self._embedder.encode_conversations(
-                        [[{"role": "user", "content": [{"type": "audio", "url": str(item["wav_path"])}]}]],
-                        batch_size=1,
-                    )[0]
-                    sim = float(np.dot(vis_emb_cache[vkey], aud_emb))
-                    results[idx]["visual_audio_sim"] = round(sim, 4)
-            finally:
-                if moved_to_cuda:
-                    self._embedder.model.to("cpu")
-                    torch.cuda.empty_cache()
-
+        self._score_audio_clap_audiobox(items, results)
+        self._score_visual_audio_batch(items, results)
         return results
 
     def score_neural(
@@ -252,6 +258,37 @@ class StrudelGRPORewardFunction:
         """Load & validate neural scorers upfront before GRPO starts stepping."""
         self.neural.warmup()
 
+    def _is_audio_healthy(self, r_res: Any) -> bool:
+        min_rms = float(self.rcfg.get("min_rms_dbfs", -38.0))
+        max_peak = float(self.rcfg.get("max_peak_dbfs", -0.05))
+        max_sil = float(self.rcfg.get("max_silence_ratio", 0.30))
+        if r_res.rms_dbfs is None or r_res.rms_dbfs < min_rms:
+            return False
+        if r_res.peak_dbfs is not None and r_res.peak_dbfs > max_peak:
+            return False
+        return not (r_res.silence_ratio is not None and r_res.silence_ratio > max_sil)
+
+    @staticmethod
+    def _compute_cut_score(wav_path: Path, cuts_raw: list[Any]) -> float:
+        cuts = [SceneCut.model_validate(c) for c in cuts_raw if isinstance(c, dict) and "cut_sec" in c]
+        if not cuts:
+            return 0.5
+        try:
+            dsp = compute_dsp_diff_metrics(None, wav_path, scene_cuts=cuts)
+            if dsp.cut_onset_delta_ms is not None:
+                return _clamp01(1.0 - (dsp.cut_onset_delta_ms / 500.0))
+            return 0.5
+        except Exception:
+            return 0.25
+
+    def _resolve_visual_paths(self, visual_rels: list[str]) -> list[Path]:
+        paths: list[Path] = []
+        for rel in visual_rels:
+            rp = resolve_media_path(rel, data_root=self.data_root, hf_dataset_repo=self.hf_repo)
+            if rp is not None and rp.is_file():
+                paths.append(rp)
+        return paths
+
     def _render_and_dsp_one(
         self,
         idx: int,
@@ -263,9 +300,7 @@ class StrudelGRPORewardFunction:
         thinking, code = parse_gemma4_output(completion_text)
         if not code.strip():
             return {"idx": idx, "early_reward": 0.0}
-
-        guard = evaluate_guardrails(thinking, complementary_text=None, enforce_non_visual=False)
-        if not guard.passed:
+        if not evaluate_guardrails(thinking, complementary_text=None, enforce_non_visual=False).passed:
             return {"idx": idx, "early_reward": 0.0}
 
         dur = min(
@@ -282,98 +317,68 @@ class StrudelGRPORewardFunction:
         )
         if not r_res.valid or not wav_path.is_file():
             return {"idx": idx, "early_reward": 0.0}
-
-        min_rms = float(self.rcfg.get("min_rms_dbfs", -38.0))
-        max_peak = float(self.rcfg.get("max_peak_dbfs", -0.05))
-        max_sil = float(self.rcfg.get("max_silence_ratio", 0.30))
-        if (
-            (r_res.rms_dbfs is None or r_res.rms_dbfs < min_rms)
-            or (r_res.peak_dbfs is not None and r_res.peak_dbfs > max_peak)
-            or (r_res.silence_ratio is not None and r_res.silence_ratio > max_sil)
-        ):
+        if not self._is_audio_healthy(r_res):
             return {"idx": idx, "early_reward": 0.05}
 
-        cuts_raw = meta.get("scene_cuts") or []
-        cuts = [SceneCut.model_validate(c) for c in cuts_raw if isinstance(c, dict) and "cut_sec" in c]
-        cut_score = 0.5
-        if cuts:
-            try:
-                dsp = compute_dsp_diff_metrics(None, wav_path, scene_cuts=cuts)
-                if dsp.cut_onset_delta_ms is not None:
-                    cut_score = _clamp01(1.0 - (dsp.cut_onset_delta_ms / 500.0))
-            except Exception:
-                cut_score = 0.25
-
-        has_form = bool(r_res.verification and r_res.verification.has_form_modifiers)
-        n_sounds = len(r_res.verification.sounds) if r_res.verification else 0
-        form_score = _structural_form_score(code, has_form_modifiers=has_form, sound_count=n_sounds)
-
+        ver = r_res.verification
+        form_score = _structural_form_score(
+            code,
+            has_form_modifiers=bool(ver and ver.has_form_modifiers),
+            sound_count=len(ver.sounds) if ver else 0,
+        )
         rl_mod = str(meta.get("rl_modality") or "text")
         prompt_text = str(meta.get("prompt_text") or "")
-        skip_clap = rl_mod in ("image", "video") and is_minimal_visual_prompt(prompt_text)
-
-        visual_paths: list[Path] = []
-        for rel in meta.get("visual_rels") or []:
-            rp = resolve_media_path(rel, data_root=self.data_root, hf_dataset_repo=self.hf_repo)
-            if rp is not None and rp.is_file():
-                visual_paths.append(rp)
-
         return {
             "idx": idx,
             "early_reward": None,
             "wav_path": wav_path,
             "thinking": thinking,
             "completion_text": completion_text,
-            "cut_score": cut_score,
+            "cut_score": self._compute_cut_score(wav_path, meta.get("scene_cuts") or []),
             "form_score": form_score,
             "rl_modality": rl_mod,
             "prompt_text": prompt_text,
-            "skip_clap": skip_clap,
-            "visual_paths": visual_paths,
+            "skip_clap": rl_mod in ("image", "video") and is_minimal_visual_prompt(prompt_text),
+            "visual_paths": self._resolve_visual_paths(meta.get("visual_rels") or []),
         }
 
+    def _effective_weights(self, item: dict[str, Any], ns: dict[str, float | None]) -> dict[str, float]:
+        weights = dict(self.rcfg["weights"].get(item["rl_modality"], self.rcfg["weights"]["text"]))
+        if item["skip_clap"] and "clap_text" in weights:
+            weights = _redistribute_weights(weights, drop_key="clap_text")
+        if not self.neural.enable_neural:
+            return weights
+        missing_checks = (
+            ("clap_text", not item["skip_clap"] and ns.get("clap_text_sim") is None),
+            ("audiobox", ns.get("audiobox_ce") is None or ns.get("audiobox_pq") is None),
+            ("visual_audio_sim", ns.get("visual_audio_sim") is None),
+        )
+        for key, is_missing in missing_checks:
+            if is_missing and key in weights:
+                weights = _redistribute_weights(weights, drop_key=key)
+        return weights
+
     def _combine_reward(self, item: dict[str, Any], ns: dict[str, float | None]) -> float:
-        rl_mod = item["rl_modality"]
-        w_base = dict(self.rcfg["weights"].get(rl_mod, self.rcfg["weights"]["text"]))
-
-        # Redistribute CLAP weight when visual prompt is minimal/generic (zero musical keywords)
-        if item["skip_clap"] and "clap_text" in w_base:
-            w = _redistribute_weights(w_base, drop_key="clap_text")
-        else:
-            w = w_base
-
-        # Normalize neural metrics (when neural scorers are intentionally disabled for CPU smoke checks, use neutral 0.5)
-        neural_on = self.neural.enable_neural
-        clap_val = ns.get("clap_text_sim")
-        ce_val = ns.get("audiobox_ce")
-        pq_val = ns.get("audiobox_pq")
-        vis_val = ns.get("visual_audio_sim")
-
-        if neural_on:
-            if not item["skip_clap"] and clap_val is None and "clap_text" in w:
-                w = _redistribute_weights(w, drop_key="clap_text")
-            if (ce_val is None or pq_val is None) and "audiobox" in w:
-                w = _redistribute_weights(w, drop_key="audiobox")
-            if vis_val is None and "visual_audio_sim" in w:
-                w = _redistribute_weights(w, drop_key="visual_audio_sim")
-
-        clap_norm = _clamp01(((clap_val if clap_val is not None else 0.30) - 0.05) / 0.50)
+        weights = self._effective_weights(item, ns)
+        clap_val, ce_val, pq_val, vis_val = (
+            ns.get("clap_text_sim"),
+            ns.get("audiobox_ce"),
+            ns.get("audiobox_pq"),
+            ns.get("visual_audio_sim"),
+        )
         audiobox_norm = (
             _clamp01(((0.5 * ce_val + 0.5 * pq_val) - 1.0) / 9.0)
             if (ce_val is not None and pq_val is not None)
             else 0.5
         )
-        vis_norm = _clamp01(((vis_val if vis_val is not None else 0.20) + 0.05) / 0.50)
-
         components = {
-            "clap_text": clap_norm,
+            "clap_text": _clamp01(((clap_val if clap_val is not None else 0.30) - 0.05) / 0.50),
             "audiobox": audiobox_norm,
-            "visual_audio_sim": vis_norm,
+            "visual_audio_sim": _clamp01(((vis_val if vis_val is not None else 0.20) + 0.05) / 0.50),
             "cut_sync": item["cut_score"],
             "form_structure": item["form_score"],
         }
-        reward = sum(float(wt) * float(components[k]) for k, wt in w.items() if k in components)
-
+        reward = sum(float(wt) * float(components[k]) for k, wt in weights.items() if k in components)
         if not item["thinking"].strip():
             reward *= 0.85
         penalty = _overlong_penalty(
@@ -382,6 +387,43 @@ class StrudelGRPORewardFunction:
             hard_chars=int(self.rcfg.get("overlong_hard_chars", 14000)),
         )
         return round(_clamp01(reward - penalty), 4)
+
+    @staticmethod
+    def _extract_completion_text(comp: Any) -> str:
+        if isinstance(comp, str):
+            return comp
+        if isinstance(comp, list) and comp:
+            return str(comp[-1].get("content") or "")
+        return str(comp)
+
+    @staticmethod
+    def _parse_json_list(raw: Any) -> list[Any]:
+        if isinstance(raw, list):
+            return raw
+        if not isinstance(raw, str):
+            return []
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+
+    def _build_rollout_metas(self, n: int, kwargs: dict[str, Any]) -> list[dict[str, Any]]:
+        rl_mods = kwargs.get("rl_modality") or ["text"] * n
+        prompt_texts = kwargs.get("prompt_text") or [""] * n
+        durations = kwargs.get("duration_sec") or [20.0] * n
+        visual_rels_list = kwargs.get("visual_rels_json") or ["[]"] * n
+        cuts_list = kwargs.get("scene_cuts_json") or ["[]"] * n
+        return [
+            {
+                "rl_modality": rl_mods[i],
+                "prompt_text": prompt_texts[i],
+                "duration_sec": durations[i],
+                "visual_rels": self._parse_json_list(visual_rels_list[i]),
+                "scene_cuts": self._parse_json_list(cuts_list[i]),
+            }
+            for i in range(n)
+        ]
 
     def __call__(
         self,
@@ -393,69 +435,23 @@ class StrudelGRPORewardFunction:
         n = len(completions)
         if n == 0:
             return []
-
-        texts: list[str] = []
-        for comp in completions:
-            if isinstance(comp, str):
-                texts.append(comp)
-            elif isinstance(comp, list) and comp:
-                texts.append(str(comp[-1].get("content") or ""))
-            else:
-                texts.append(str(comp))
-
-        rl_mods = kwargs.get("rl_modality") or ["text"] * n
-        prompt_texts = kwargs.get("prompt_text") or [""] * n
-        durations = kwargs.get("duration_sec") or [20.0] * n
-        visual_rels_list = kwargs.get("visual_rels_json") or ["[]"] * n
-        cuts_list = kwargs.get("scene_cuts_json") or ["[]"] * n
-
-        metas = []
-        for i in range(n):
-            try:
-                cuts = json.loads(cuts_list[i]) if isinstance(cuts_list[i], str) else (cuts_list[i] or [])
-            except Exception:
-                cuts = []
-            try:
-                vrels = (
-                    json.loads(visual_rels_list[i])
-                    if isinstance(visual_rels_list[i], str)
-                    else (visual_rels_list[i] or [])
-                )
-            except Exception:
-                vrels = []
-            metas.append(
-                {
-                    "rl_modality": rl_mods[i],
-                    "prompt_text": prompt_texts[i],
-                    "duration_sec": durations[i],
-                    "visual_rels": vrels,
-                    "scene_cuts": cuts,
-                }
-            )
-
+        texts = [self._extract_completion_text(c) for c in completions]
+        metas = self._build_rollout_metas(n, kwargs)
         workers = max(1, int(self.rcfg.get("render_workers", 6)))
         rewards = [0.0] * n
         scratch = Path(tempfile.mkdtemp(prefix="tunevlm-grpo-"))
         try:
-            # Phase 1: Parallel CPU Node rendering + DSP cut-sync + structural check
-            rendered_items: list[dict[str, Any]] = []
             with ThreadPoolExecutor(max_workers=min(workers, n)) as pool:
-                futs = [
-                    pool.submit(self._render_and_dsp_one, i, texts[i], metas[i], scratch)
-                    for i in range(n)
-                ]
-                for fut in as_completed(futs):
-                    rendered_items.append(fut.result())
-
-            # Phase 2: Batched, VRAM-safe main-thread GPU neural scoring
-            valid_items = [it for it in rendered_items if it["early_reward"] is None]
-            for it in rendered_items:
+                futs = [pool.submit(self._render_and_dsp_one, i, texts[i], metas[i], scratch) for i in range(n)]
+                rendered = [fut.result() for fut in as_completed(futs)]
+            valid_items = []
+            for it in rendered:
                 if it["early_reward"] is not None:
                     rewards[it["idx"]] = float(it["early_reward"])
-
+                else:
+                    valid_items.append(it)
             if valid_items:
-                neural_scores = self.neural.score_batch_neural(valid_items)
-                for it, ns in zip(valid_items, neural_scores):
+                for it, ns in zip(valid_items, self.neural.score_batch_neural(valid_items)):
                     rewards[it["idx"]] = self._combine_reward(it, ns)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)

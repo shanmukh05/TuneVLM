@@ -15,6 +15,19 @@ _CODE_FENCE_RE = re.compile(r"^```(?:javascript|js|strudel)?\s*\n(.*?)\n?```\s*$
 _TRAILING_SPECIAL_RE = re.compile(r"(?:<turn\|>|<eos>|<\|endoftext\|>|\s)+$")
 
 
+def _candidate_local_paths(rel_path: str, data_root: Path) -> list[Path]:
+    """Order local lookup candidates to avoid redundant FUSE misses on Modal Volumes (`stages/`)."""
+    direct = data_root / rel_path
+    if rel_path.startswith("samples/"):
+        stages_alt = data_root / rel_path.replace("samples/", "stages/", 1)
+        if (data_root / "stages").is_dir() and not (data_root / "samples").is_dir():
+            return [stages_alt, direct]
+        return [direct, stages_alt]
+    if rel_path.startswith("stages/"):
+        return [direct, data_root / rel_path.replace("stages/", "samples/", 1)]
+    return [direct]
+
+
 def resolve_media_path(
     rel_path: str | None,
     *,
@@ -28,35 +41,23 @@ def resolve_media_path(
     if p.is_absolute() and p.is_file():
         return p
 
-    # 1. Exact relative path (HF snapshot checkout: data_root/samples/...)
-    direct = data_root / rel_path
-    if direct.is_file():
-        return direct
+    for cand in _candidate_local_paths(rel_path, data_root):
+        if cand.is_file():
+            return cand
 
-    # 2. Modal Volume layout (data_root/stages/...)
-    if rel_path.startswith("samples/"):
-        alt = data_root / rel_path.replace("samples/", "stages/", 1)
-        if alt.is_file():
-            return alt
-    elif rel_path.startswith("stages/"):
-        alt = data_root / rel_path.replace("stages/", "samples/", 1)
-        if alt.is_file():
-            return alt
+    if not hf_dataset_repo:
+        return None
 
-    # 3. Optional lazy HuggingFace Hub fallback
-    if hf_dataset_repo:
-        from huggingface_hub import hf_hub_download
+    from huggingface_hub import hf_hub_download
 
-        hf_rel = rel_path.replace("stages/", "samples/", 1) if rel_path.startswith("stages/") else rel_path
-        downloaded = hf_hub_download(
-            repo_id=hf_dataset_repo,
-            repo_type="dataset",
-            filename=hf_rel,
-            token=os.environ.get("HF_TOKEN"),
-        )
-        return Path(downloaded)
-
-    return None
+    hf_rel = rel_path.replace("stages/", "samples/", 1) if rel_path.startswith("stages/") else rel_path
+    downloaded = hf_hub_download(
+        repo_id=hf_dataset_repo,
+        repo_type="dataset",
+        filename=hf_rel,
+        token=os.environ.get("HF_TOKEN"),
+    )
+    return Path(downloaded)
 
 
 def _subsample_indices(n: int, max_items: int) -> list[int]:
@@ -101,6 +102,107 @@ def load_packed_jsonl(
     return rows
 
 
+def _resolve_image_parts(
+    raw_images: list[str],
+    *,
+    example_id: Any,
+    data_root: Path,
+    hf_dataset_repo: str | None,
+    load_images_as_pil: bool,
+) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = []
+    for img_rel in raw_images:
+        resolved = resolve_media_path(img_rel, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
+        if resolved is None:
+            raise FileNotFoundError(f"Missing image '{img_rel}' for example {example_id} under {data_root}")
+        if load_images_as_pil:
+            from PIL import Image
+
+            with Image.open(resolved) as im:
+                parts.append({"type": "image", "image": im.convert("RGB")})
+        else:
+            parts.append({"type": "image", "image": str(resolved)})
+    return parts
+
+
+def _resolve_video_parts(
+    raw_video: str | None,
+    raw_frames: list[str],
+    *,
+    example_id: Any,
+    data_root: Path,
+    hf_dataset_repo: str | None,
+    prefer_mp4: bool,
+    max_video_frames: int,
+) -> list[dict[str, Any]]:
+    if prefer_mp4 and raw_video:
+        mp4_resolved = resolve_media_path(raw_video, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
+        if mp4_resolved is not None:
+            return [{"type": "video", "video": str(mp4_resolved)}]
+
+    resolved_frames = [
+        fp
+        for fp in (
+            resolve_media_path(f_rel, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
+            for f_rel in raw_frames
+        )
+        if fp is not None
+    ]
+    if resolved_frames:
+        return [{"type": "video", "video": _load_pil_frames(resolved_frames, max_video_frames)}]
+    raise FileNotFoundError(f"Missing video '{raw_video}' and frames for example {example_id} under {data_root}")
+
+
+def _resolve_visual_media_parts(
+    row: dict[str, Any],
+    *,
+    data_root: Path,
+    prefer_mp4: bool,
+    max_video_frames: int,
+    hf_dataset_repo: str | None,
+    load_images_as_pil: bool,
+) -> list[dict[str, Any]]:
+    raw_images = [p for p in (row.get("images") or []) if p]
+    if raw_images:
+        return _resolve_image_parts(
+            raw_images,
+            example_id=row.get("example_id"),
+            data_root=data_root,
+            hf_dataset_repo=hf_dataset_repo,
+            load_images_as_pil=load_images_as_pil,
+        )
+    raw_video = row.get("video_path")
+    raw_frames = [p for p in (row.get("video_frames") or []) if p]
+    if raw_video or raw_frames:
+        return _resolve_video_parts(
+            raw_video,
+            raw_frames,
+            example_id=row.get("example_id"),
+            data_root=data_root,
+            hf_dataset_repo=hf_dataset_repo,
+            prefer_mp4=prefer_mp4,
+            max_video_frames=max_video_frames,
+        )
+    return []
+
+
+def _format_turn_message(msg: dict[str, Any], media_parts: list[dict[str, Any]] | None) -> dict[str, Any]:
+    role = msg["role"]
+    text = str(msg.get("content") or "")
+    if role == "user":
+        if media_parts:
+            clean_text = _MEDIA_TAG_PREFIX_RE.sub("", text).strip()
+            return {"role": "user", "content": [*media_parts, {"type": "text", "text": clean_text}]}
+        return {"role": "user", "content": text.strip()}
+    if role == "assistant":
+        entry: dict[str, Any] = {"role": "assistant", "content": text}
+        thinking = str(msg.get("thinking") or msg.get("reasoning_content") or "").strip()
+        if thinking:
+            entry["reasoning_content"] = thinking
+        return entry
+    return {"role": role, "content": text}
+
+
 def example_to_gemma4_messages(
     row: dict[str, Any],
     *,
@@ -112,20 +214,10 @@ def example_to_gemma4_messages(
     hf_dataset_repo: str | None = None,
     load_images_as_pil: bool = False,
 ) -> list[dict[str, Any]]:
-    """Convert a packed StudentExample row into official `google/gemma-4-12B-it` chat_template messages.
-
-    Key invariants:
-    - Maps assistant `thinking` -> `reasoning_content` (exact key read by Gemma 4 `chat_template.jinja`).
-    - Strips literal `<image>` / `<video>` text prefixes and injects structured multimodal content parts first.
-    - Prefers native cropped silent `.mp4` via `{"type": "video", "video": str(mp4_path)}`, falling back
-      to uniformly sampled 1 FPS PIL frames if `.mp4` is unavailable.
-    - When `include_target_assistant=False`, strips ONLY the final assistant turn (preserving Turn 1+2
-      context for Stage 1B 4-turn edits).
-    """
+    """Convert a packed StudentExample row into official `google/gemma-4-12B-it` chat_template messages."""
     raw_msgs = list(row.get("messages") or [])
     if not raw_msgs:
         raise ValueError(f"Row {row.get('example_id')} has empty messages")
-
     if not include_target_assistant and raw_msgs[-1].get("role") == "assistant":
         raw_msgs = raw_msgs[:-1]
 
@@ -133,78 +225,19 @@ def example_to_gemma4_messages(
     if system_prompt.strip():
         out.append({"role": "system", "content": system_prompt.strip()})
 
-    # Resolve any visual media attached to this example (always attached to the first user message)
-    media_parts: list[dict[str, Any]] = []
-    raw_images = [p for p in (row.get("images") or []) if p]
-    raw_video = row.get("video_path")
-    raw_frames = [p for p in (row.get("video_frames") or []) if p]
-
-    if raw_images:
-        for img_rel in raw_images:
-            resolved = resolve_media_path(img_rel, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
-            if resolved is None:
-                raise FileNotFoundError(
-                    f"Missing image '{img_rel}' for example {row.get('example_id')} under {data_root}"
-                )
-            if load_images_as_pil:
-                from PIL import Image
-
-                with Image.open(resolved) as im:
-                    media_parts.append({"type": "image", "image": im.convert("RGB")})
-            else:
-                media_parts.append({"type": "image", "image": str(resolved)})
-    elif raw_video or raw_frames:
-        mp4_resolved = (
-            resolve_media_path(raw_video, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
-            if (prefer_mp4 and raw_video)
-            else None
-        )
-        if mp4_resolved is not None:
-            media_parts.append({"type": "video", "video": str(mp4_resolved)})
-        elif raw_frames:
-            resolved_frames: list[Path] = []
-            for f_rel in raw_frames:
-                fp = resolve_media_path(f_rel, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
-                if fp is not None:
-                    resolved_frames.append(fp)
-            if not resolved_frames:
-                raise FileNotFoundError(
-                    f"Missing video '{raw_video}' and frames for example {row.get('example_id')} under {data_root}"
-                )
-            media_parts.append(
-                {"type": "video", "video": _load_pil_frames(resolved_frames, max_video_frames)}
-            )
-        else:
-            raise FileNotFoundError(
-                f"Missing video '{raw_video}' for example {row.get('example_id')} under {data_root}"
-            )
-
-    attached_media = False
+    pending_media = _resolve_visual_media_parts(
+        row,
+        data_root=data_root,
+        prefer_mp4=prefer_mp4,
+        max_video_frames=max_video_frames,
+        hf_dataset_repo=hf_dataset_repo,
+        load_images_as_pil=load_images_as_pil,
+    )
     for msg in raw_msgs:
-        role = msg["role"]
-        text = str(msg.get("content") or "")
-        if role == "user":
-            if not attached_media and media_parts:
-                clean_text = _MEDIA_TAG_PREFIX_RE.sub("", text).strip()
-                out.append(
-                    {
-                        "role": "user",
-                        "content": [*media_parts, {"type": "text", "text": clean_text}],
-                    }
-                )
-                attached_media = True
-            else:
-                out.append({"role": "user", "content": text.strip()})
-        elif role == "assistant":
-            entry: dict[str, Any] = {"role": "assistant", "content": text}
-            thinking = str(msg.get("thinking") or msg.get("reasoning_content") or "").strip()
-            if thinking:
-                # Exact field name read by google/gemma-4-12B-it chat_template.jinja
-                entry["reasoning_content"] = thinking
-            out.append(entry)
-        else:
-            out.append({"role": role, "content": text})
-
+        attach = pending_media if (msg["role"] == "user" and pending_media) else None
+        out.append(_format_turn_message(msg, attach))
+        if attach is not None:
+            pending_media = []
     return out
 
 
@@ -287,6 +320,30 @@ def _extract_video_metadata_from_messages(messages: list[dict[str, Any]]) -> lis
                     }
                 )
     return metas or None
+
+
+def _collate_aux_tensor(
+    encoded: list[dict[str, Any]],
+    key: str,
+    vals: list[Any],
+    bsz: int,
+    max_len: int,
+) -> Any:
+    import torch
+
+    if not all(isinstance(v, torch.Tensor) for v in vals):
+        return vals
+    if key not in ("token_type_ids", "mm_token_type_ids"):
+        return torch.cat(vals, dim=0)
+    padded = torch.zeros((bsz, max_len), dtype=vals[0].dtype)
+    for i, e in enumerate(encoded):
+        t = e.get(key)
+        if t is None:
+            continue
+        vec = t[0] if t.ndim == 2 else t
+        length = min(int(vec.shape[0]), max_len)
+        padded[i, :length] = vec[:length]
+    return padded
 
 
 class Gemma4MultimodalCollator:
@@ -422,27 +479,12 @@ class Gemma4MultimodalCollator:
             "labels": labels,
         }
 
-        # Concatenate auxiliary multimodal tensors across batch elements (e.g. pixel_values, mm_token_type_ids)
-        aux_keys: set[str] = set()
-        for e in encoded:
-            aux_keys.update(k for k in e if k not in ("input_ids", "attention_mask", "labels"))
-
-        for k in sorted(aux_keys):
-            vals = [e[k] for e in encoded if k in e and e[k] is not None]
-            if not vals:
-                continue
-            if all(isinstance(v, torch.Tensor) for v in vals):
-                if k == "token_type_ids" or k == "mm_token_type_ids":
-                    padded = torch.zeros((bsz, max_len), dtype=vals[0].dtype)
-                    for i, e in enumerate(encoded):
-                        if k in e and e[k] is not None:
-                            t = e[k][0] if e[k].ndim == 2 else e[k]
-                            L = min(int(t.shape[0]), max_len)
-                            padded[i, :L] = t[:L]
-                    batch[k] = padded
-                else:
-                    batch[k] = torch.cat(vals, dim=0)
-            else:
-                batch[k] = vals
+        aux_keys = sorted(
+            {k for e in encoded for k in e if k not in ("input_ids", "attention_mask", "labels")}
+        )
+        for key in aux_keys:
+            vals = [e[key] for e in encoded if e.get(key) is not None]
+            if vals:
+                batch[key] = _collate_aux_tensor(encoded, key, vals, bsz, max_len)
 
         return batch

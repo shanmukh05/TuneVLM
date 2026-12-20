@@ -730,6 +730,190 @@ def _compute_mad(features: list[np.ndarray], ref: np.ndarray) -> float:
     return -math.log(max(float(res.mauve), 1e-12))
 
 
+def _resolve_scored_systems(
+    *,
+    run_name: str,
+    candidate_audio_dir: Path,
+    prompts: list[tuple[str, str]],
+    seconds: float,
+    include_v1_baselines: bool,
+    match_rendered: bool,
+) -> tuple[list[str], list[str], dict[str, dict[str, Path]]]:
+    systems: dict[str, Path] = {run_name: candidate_audio_dir}
+    if include_v1_baselines:
+        for bname, bdir in default_v1_baseline_dirs(REPO_ROOT, seconds).items():
+            if bname != run_name:
+                systems[bname] = bdir
+
+    clips_by_system = {
+        sname: {pid: files[pid] for pid, _ in prompts if pid in files}
+        for sname, sdir in systems.items()
+        for files in (_collect_audio_files(sdir),)
+    }
+    if not clips_by_system.get(run_name):
+        raise ValueError(f"No rendered clips found for {run_name!r} in {candidate_audio_dir}")
+
+    active = [sname for sname, fmap in clips_by_system.items() if len(fmap) >= 2]
+    if match_rendered and len(active) > 1:
+        shared = set(clips_by_system[run_name].keys())
+        for sname in active:
+            shared &= set(clips_by_system[sname].keys())
+        scored_ids = sorted(shared)
+    else:
+        scored_ids = sorted(clips_by_system[run_name].keys())
+
+    if len(scored_ids) < 2:
+        return [run_name], sorted(clips_by_system[run_name].keys()), clips_by_system
+    return sorted(active), scored_ids, clips_by_system
+
+
+def _load_or_extract_clip_features(
+    audio_path: Path,
+    *,
+    cache_dir: Path,
+    seconds: float,
+    embedders: _V1MusicPrefsEmbedders,
+    want_mert: bool,
+) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    cfile = cache_dir / f"{_file_sha256(audio_path)}.npz"
+    if cfile.is_file():
+        with np.load(cfile, allow_pickle=False) as cached:
+            vgg = cached["vggish"] if ("vggish" in cached and cached["vggish"].size) else None
+            clap_arr = cached["clap"] if ("clap" in cached and cached["clap"].size) else None
+            mert = cached["mert"] if ("mert" in cached and cached["mert"].size) else None
+            if vgg is not None or clap_arr is not None or mert is not None:
+                return vgg, clap_arr, mert
+
+    wav = decode_audio_prefix(audio_path, seconds)
+    vgg, clap_arr = embedders.fad_embeddings(wav)
+    if clap_arr is None:
+        clap_arr = embedders.direct_clap_audio_embedding(wav)
+    mert = embedders.mert_embedding(wav) if want_mert else None
+
+    save_dict = {k: v for k, v in (("vggish", vgg), ("clap", clap_arr), ("mert", mert)) if v is not None}
+    if save_dict:
+        np.savez(cfile, **save_dict)
+    return vgg, clap_arr, mert
+
+
+def _score_audiobox_cached(
+    paths: list[Path], cache_dir: Path, embedders: _V1MusicPrefsEmbedders
+) -> tuple[list[float], list[float]]:
+    ab_cache = cache_dir / "audiobox_cache.json"
+    cached_map: dict[str, dict[str, float]] = (
+        json.loads(ab_cache.read_text(encoding="utf-8")) if ab_cache.is_file() else {}
+    )
+    shas = [_file_sha256(p) for p in paths]
+    uncached = [(sha, p) for sha, p in zip(shas, paths, strict=True) if sha not in cached_map]
+    if uncached:
+        fresh = embedders.audiobox_scores([p for _, p in uncached])
+        dirty = False
+        for (sha, _), sc in zip(uncached, fresh, strict=True):
+            if sc:
+                cached_map[sha] = sc
+                dirty = True
+        if dirty:
+            ab_cache.write_text(json.dumps(cached_map, indent=2) + "\n", encoding="utf-8")
+
+    ce_vals = [cached_map[s]["ce"] for s in shas if s in cached_map and "ce" in cached_map[s]]
+    pq_vals = [cached_map[s]["pq"] for s in shas if s in cached_map and "pq" in cached_map[s]]
+    return ce_vals, pq_vals
+
+
+def _score_single_system(
+    sname: str,
+    fmap: dict[str, Path],
+    scored_ids: list[str],
+    *,
+    prompt_map: dict[str, str],
+    text_embs: dict[str, np.ndarray],
+    cache_dir: Path,
+    seconds: float,
+    embedders: _V1MusicPrefsEmbedders,
+    fad_refs: dict[str, tuple[np.ndarray, np.ndarray]] | None,
+    mert_ref: np.ndarray | None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    use_ids = [pid for pid in scored_ids if pid in fmap]
+    print(f"[musicprefs-score] Scoring {sname} on {len(use_ids)} prompts ({seconds:g}s window)...", flush=True)
+
+    vgg_list: list[np.ndarray] = []
+    clap_fad_list: list[np.ndarray] = []
+    mert_list: list[np.ndarray] = []
+    clap_scores: list[float] = []
+    valid_paths: list[Path] = []
+    details: list[dict[str, Any]] = []
+
+    for pid in use_ids:
+        ap = fmap[pid]
+        try:
+            vgg, clap_arr, mert = _load_or_extract_clip_features(
+                ap, cache_dir=cache_dir, seconds=seconds, embedders=embedders, want_mert=(mert_ref is not None)
+            )
+        except Exception as exc:
+            print(f"[musicprefs-score] Skipping {sname}/{pid}: {exc}", file=sys.stderr)
+            continue
+
+        valid_paths.append(ap)
+        if vgg is not None:
+            vgg_list.append(vgg)
+        if mert is not None:
+            mert_list.append(mert)
+        cs = None
+        if clap_arr is not None:
+            clap_fad_list.append(clap_arr)
+            if prompt_map[pid] in text_embs:
+                cs = _clap_cosine(clap_arr, text_embs[prompt_map[pid]])
+                clap_scores.append(cs)
+        details.append(
+            {"model_name": sname, "prompt_id": pid, "audio_path": str(ap), "clap": round(cs, 4) if cs is not None else None}
+        )
+
+    ce_vals, pq_vals = _score_audiobox_cached(valid_paths, cache_dir, embedders)
+    summary: dict[str, Any] = {
+        "model_name": sname,
+        "source": "freshly_scored",
+        "prompts": len(valid_paths),
+        "clap": round(float(statistics.mean(clap_scores)), 4) if clap_scores else None,
+        "fad": round(_compute_fad(vgg_list, fad_refs["vggish"]), 4) if (fad_refs and len(vgg_list) >= 2) else None,
+        "fad_clap": round(_compute_fad(clap_fad_list, fad_refs["clap-laion-audio"]), 4)
+        if (fad_refs and len(clap_fad_list) >= 2 and embedders.capabilities.get("fadtk"))
+        else None,
+        "mad": round(_compute_mad(mert_list, mert_ref), 4) if (mert_ref is not None and len(mert_list) >= 2) else None,
+        "audiobox_ce": round(float(statistics.mean(ce_vals)), 4) if ce_vals else None,
+        "audiobox_pq": round(float(statistics.mean(pq_vals)), 4) if pq_vals else None,
+    }
+    return summary, details
+
+
+def _load_archived_v1_rows(
+    run_name: str, *, seconds: float, v1_reference_metrics: Path | None
+) -> list[dict[str, Any]]:
+    if abs(seconds - 10.0) >= 0.5:
+        return []
+    ref_json = v1_reference_metrics or (REPO_ROOT / DEFAULT_V1_REFERENCE_METRICS_10S)
+    if not ref_json.is_file():
+        return []
+    archived = json.loads(ref_json.read_text(encoding="utf-8"))
+    rows: list[dict[str, Any]] = []
+    for m in archived.get("models") or []:
+        if m.get("model_name") == run_name:
+            continue
+        rows.append(
+            {
+                "model_name": m["model_name"],
+                "source": "archived_v1_10s_reference",
+                "prompts": m.get("prompts"),
+                "clap": round(float(m["clap"]), 4) if m.get("clap") is not None else None,
+                "fad": round(float(m["fad"]), 4) if m.get("fad") is not None else None,
+                "fad_clap": round(float(m["fad_clap"]), 4) if m.get("fad_clap") is not None else None,
+                "mad": round(float(m["mad"]), 4) if m.get("mad") is not None else None,
+                "audiobox_ce": None,
+                "audiobox_pq": None,
+            }
+        )
+    return rows
+
+
 def score_musicprefs_leaderboard(
     cfg: dict[str, Any],
     *,
@@ -757,160 +941,42 @@ def score_musicprefs_leaderboard(
     cache_dir = (embedding_cache or (out_dir / "embeddings")) / f"v1_win_{int(round(seconds))}s"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    systems: dict[str, Path] = {run_name: candidate_audio_dir}
-    if include_v1_baselines:
-        for bname, bdir in default_v1_baseline_dirs(REPO_ROOT, seconds).items():
-            if bname != run_name:
-                systems[bname] = bdir
+    active_systems, scored_ids, clips_by_system = _resolve_scored_systems(
+        run_name=run_name,
+        candidate_audio_dir=candidate_audio_dir,
+        prompts=prompts,
+        seconds=seconds,
+        include_v1_baselines=include_v1_baselines,
+        match_rendered=match_rendered,
+    )
 
-    # Discover decodable audio clips per system
-    clips_by_system: dict[str, dict[str, Path]] = {}
-    for sname, sdir in systems.items():
-        all_files = _collect_audio_files(sdir)
-        clips_by_system[sname] = {pid: all_files[pid] for pid, _ in prompts if pid in all_files}
-
-    if not clips_by_system.get(run_name):
-        raise ValueError(f"No rendered clips found for {run_name!r} in {candidate_audio_dir}")
-
-    # Determine scored prompt IDs
-    active_systems = [sname for sname, fmap in clips_by_system.items() if len(fmap) >= 2]
-    if match_rendered and len(active_systems) > 1:
-        shared_ids = set(clips_by_system[run_name].keys())
-        for sname in active_systems:
-            shared_ids &= set(clips_by_system[sname].keys())
-        scored_ids = sorted(shared_ids)
-    else:
-        scored_ids = sorted(clips_by_system[run_name].keys())
-
-    if len(scored_ids) < 2:
-        # Fallback: score run_name on all its rendered clips even if intersection is tiny
-        scored_ids = sorted(clips_by_system[run_name].keys())
-        active_systems = [run_name]
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    embedders = _V1MusicPrefsEmbedders(device)
+    embedders = _V1MusicPrefsEmbedders(torch.device("cuda" if torch.cuda.is_available() else "cpu"))
     fad_refs = _load_fad_reference()
     mert_ref = _load_mad_reference(mad_reference, seconds)
     text_embs = embedders.text_embeddings(sorted({prompt_map[pid] for pid in scored_ids}))
 
     leaderboard_rows: list[dict[str, Any]] = []
     clip_details: list[dict[str, Any]] = []
-
-    for sname in sorted(active_systems):
-        fmap = clips_by_system[sname]
-        use_ids = [pid for pid in scored_ids if pid in fmap]
-        print(f"[musicprefs-score] Scoring {sname} on {len(use_ids)} prompts ({seconds:g}s window)...", flush=True)
-
-        vgg_list: list[np.ndarray] = []
-        clap_fad_list: list[np.ndarray] = []
-        mert_list: list[np.ndarray] = []
-        clap_scores: list[float] = []
-        valid_paths: list[Path] = []
-        valid_pids: list[str] = []
-
-        for pid in use_ids:
-            ap = fmap[pid]
-            sha = _file_sha256(ap)
-            cfile = cache_dir / f"{sha}.npz"
-            vgg = clap_arr = mert = None
-            if cfile.is_file():
-                with np.load(cfile, allow_pickle=False) as cached:
-                    if "vggish" in cached and cached["vggish"].size:
-                        vgg = cached["vggish"]
-                    if "clap" in cached and cached["clap"].size:
-                        clap_arr = cached["clap"]
-                    if "mert" in cached and cached["mert"].size:
-                        mert = cached["mert"]
-            try:
-                if vgg is None and clap_arr is None and mert is None:
-                    wav = decode_audio_prefix(ap, seconds)
-                    vgg, clap_arr = embedders.fad_embeddings(wav)
-                    if clap_arr is None:
-                        clap_arr = embedders.direct_clap_audio_embedding(wav)
-                    if mert_ref is not None:
-                        mert = embedders.mert_embedding(wav)
-                    save_dict = {}
-                    if vgg is not None:
-                        save_dict["vggish"] = vgg
-                    if clap_arr is not None:
-                        save_dict["clap"] = clap_arr
-                    if mert is not None:
-                        save_dict["mert"] = mert
-                    if save_dict:
-                        np.savez(cfile, **save_dict)
-            except Exception as exc:
-                print(f"[musicprefs-score] Skipping {sname}/{pid}: {exc}", file=sys.stderr)
-                continue
-
-            valid_paths.append(ap)
-            valid_pids.append(pid)
-            if vgg is not None:
-                vgg_list.append(vgg)
-            if clap_arr is not None:
-                clap_fad_list.append(clap_arr)
-                if prompt_map[pid] in text_embs:
-                    cs = _clap_cosine(clap_arr, text_embs[prompt_map[pid]])
-                    clap_scores.append(cs)
-                else:
-                    cs = None
-            else:
-                cs = None
-            if mert is not None:
-                mert_list.append(mert)
-
-            clip_details.append(
-                {
-                    "model_name": sname,
-                    "prompt_id": pid,
-                    "audio_path": str(ap),
-                    "clap": round(cs, 4) if cs is not None else None,
-                }
-            )
-
-        ab_scores = embedders.audiobox_scores(valid_paths)
-        ce_vals = [x["ce"] for x in ab_scores if "ce" in x]
-        pq_vals = [x["pq"] for x in ab_scores if "pq" in x]
-
-        row_summary: dict[str, Any] = {
-            "model_name": sname,
-            "source": "freshly_scored",
-            "prompts": len(valid_pids),
-            "clap": round(float(statistics.mean(clap_scores)), 4) if clap_scores else None,
-            "fad": round(_compute_fad(vgg_list, fad_refs["vggish"]), 4)
-            if (fad_refs and len(vgg_list) >= 2)
-            else None,
-            "fad_clap": round(_compute_fad(clap_fad_list, fad_refs["clap-laion-audio"]), 4)
-            if (fad_refs and len(clap_fad_list) >= 2 and embedders.capabilities.get("fadtk"))
-            else None,
-            "mad": round(_compute_mad(mert_list, mert_ref), 4)
-            if (mert_ref is not None and len(mert_list) >= 2)
-            else None,
-            "audiobox_ce": round(float(statistics.mean(ce_vals)), 4) if ce_vals else None,
-            "audiobox_pq": round(float(statistics.mean(pq_vals)), 4) if pq_vals else None,
-        }
+    for sname in active_systems:
+        row_summary, details = _score_single_system(
+            sname,
+            clips_by_system[sname],
+            scored_ids,
+            prompt_map=prompt_map,
+            text_embs=text_embs,
+            cache_dir=cache_dir,
+            seconds=seconds,
+            embedders=embedders,
+            fad_refs=fad_refs,
+            mert_ref=mert_ref,
+        )
         leaderboard_rows.append(row_summary)
+        clip_details.extend(details)
 
-    # If V1 WAV directories weren't on disk (e.g. Modal standalone run), append archived V1 reference rows for context
     if include_v1_baselines and len(active_systems) == 1:
-        ref_json = v1_reference_metrics or (REPO_ROOT / DEFAULT_V1_REFERENCE_METRICS_10S)
-        if abs(seconds - 10.0) < 0.5 and ref_json.is_file():
-            archived = json.loads(ref_json.read_text(encoding="utf-8"))
-            for m in archived.get("models") or []:
-                if m.get("model_name") == run_name:
-                    continue
-                leaderboard_rows.append(
-                    {
-                        "model_name": m["model_name"],
-                        "source": "archived_v1_10s_reference",
-                        "prompts": m.get("prompts"),
-                        "clap": round(float(m["clap"]), 4) if m.get("clap") is not None else None,
-                        "fad": round(float(m["fad"]), 4) if m.get("fad") is not None else None,
-                        "fad_clap": round(float(m["fad_clap"]), 4) if m.get("fad_clap") is not None else None,
-                        "mad": round(float(m["mad"]), 4) if m.get("mad") is not None else None,
-                        "audiobox_ce": None,
-                        "audiobox_pq": None,
-                    }
-                )
+        leaderboard_rows.extend(
+            _load_archived_v1_rows(run_name, seconds=seconds, v1_reference_metrics=v1_reference_metrics)
+        )
 
     leaderboard_rows.sort(key=lambda r: (r["clap"] is None, -(r["clap"] or 0.0)))
 
