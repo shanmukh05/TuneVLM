@@ -410,7 +410,7 @@ class Gemma4MultimodalCollator:
         }
         v_meta = _extract_video_metadata_from_messages(messages)
         if v_meta is not None:
-            chat_kwargs["video_metadata"] = v_meta
+            chat_kwargs["processor_kwargs"] = {"video_metadata": v_meta}
         full = self.processor.apply_chat_template(messages, **chat_kwargs)
 
         input_ids: torch.Tensor = full["input_ids"][0]
