@@ -316,6 +316,8 @@ def run_sft_stage(
     # Auto-resume from latest checkpoint-* inside out_dir if interrupted mid-run
     existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
     resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
+    if resume_from_ckpt:
+        print(f"[sft] Auto-resuming from {resume_from_ckpt}...", flush=True)
     train_result = trainer.train(resume_from_checkpoint=resume_from_ckpt)
 
     final_adapter_dir = out_dir / "final_adapter"

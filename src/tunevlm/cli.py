@@ -356,13 +356,10 @@ def _cmd_train_sft(args: argparse.Namespace) -> None:
     if args.modal and not args.dry_run:
         import subprocess
 
-        cmd = [
-            "modal",
-            "run",
-            "src/tunevlm/modal_apps/train_jobs.py::train_sft",
-            "--stage",
-            args.stage,
-        ]
+        cmd = ["modal", "run"]
+        if getattr(args, "detach", False):
+            cmd.append("--detach")
+        cmd.extend(["src/tunevlm/modal_apps/train_jobs.py::train_sft", "--stage", args.stage])
         if args.smoke_steps:
             cmd.extend(["--smoke-steps", str(args.smoke_steps)])
         if args.limit:
@@ -428,7 +425,10 @@ def _cmd_train_grpo(args: argparse.Namespace) -> None:
     if args.modal and not args.dry_run:
         import subprocess
 
-        cmd = ["modal", "run", "src/tunevlm/modal_apps/train_jobs.py::train_grpo"]
+        cmd = ["modal", "run"]
+        if getattr(args, "detach", False):
+            cmd.append("--detach")
+        cmd.append("src/tunevlm/modal_apps/train_jobs.py::train_grpo")
         if args.smoke_steps:
             cmd.extend(["--smoke-steps", str(args.smoke_steps)])
         if args.limit:
@@ -839,6 +839,7 @@ def build_parser() -> argparse.ArgumentParser:
     tsft.add_argument("--push-to-hub", default=None, help="Override private HF model repo ID (auto-set per stage)")
     tsft.add_argument("--no-push-to-hub", action="store_true", help="Disable auto-push to HF Hub on completion")
     tsft.add_argument("--modal", action="store_true", help="Launch on Modal H100 GPU")
+    tsft.add_argument("--detach", action="store_true", help="Run Modal job detached (survives laptop sleep/disconnect)")
     tsft.add_argument("--dry-run", action="store_true", help="Validate packed dataset & Gemma 4 formatting without GPU")
     tsft.set_defaults(func=_cmd_train_sft)
 
@@ -857,6 +858,7 @@ def build_parser() -> argparse.ArgumentParser:
     tgrpo.add_argument("--push-to-hub", default=None, help="Override private HF model repo ID (default: tensorfiend/tunevlm-gemma4-12b)")
     tgrpo.add_argument("--no-push-to-hub", action="store_true", help="Disable auto-push to HF Hub on completion")
     tgrpo.add_argument("--modal", action="store_true", help="Launch on Modal H100 GPU")
+    tgrpo.add_argument("--detach", action="store_true", help="Run Modal job detached (survives laptop sleep/disconnect)")
     tgrpo.add_argument("--dry-run", action="store_true")
     tgrpo.set_defaults(func=_cmd_train_grpo)
 
