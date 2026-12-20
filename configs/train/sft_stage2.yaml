@@ -15,7 +15,7 @@ training:
   warmup_ratio: 0.05
   weight_decay: 0.01
   max_grad_norm: 1.0
-  max_seq_length: 6144
+  max_seq_length: 8192                 # Full headroom for 24-frame video prompts + long Strudel scripts
   bf16: true
   optim: "adamw_torch_fused"
   logging_steps: 10

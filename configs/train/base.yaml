@@ -70,7 +70,7 @@ video:
   fps: 1.0
 
 generation:
-  max_new_tokens: 4096
+  max_new_tokens: 16384
   temperature: 1.0                     # Google Gemma 4 recommended sampling defaults
   top_p: 0.95
   top_k: 64

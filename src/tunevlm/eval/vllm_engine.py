@@ -125,7 +125,7 @@ def _init_vllm_engine(
     adapter_path: str | None,
     has_images: bool,
     has_videos: bool,
-    max_model_len: int = 10240,
+    max_model_len: int = 20480,
     gpu_memory_utilization: float = 0.90,
 ) -> tuple[Any, Any | None]:
     """Initialize `vllm.LLM` for Gemma 4 12B with optional LoRA adapter support."""
@@ -225,7 +225,7 @@ def generate_frozen_with_vllm(
     has_videos = any(bool(r.get("video_frames")) for r in pending_rows)
     max_video_frames = int(vcfg.get("max_frames", 24))
     enable_thinking = bool(cfg["model"].get("enable_thinking", True))
-    max_new_tokens = int(ecfg.get("max_new_tokens", 3072))
+    max_new_tokens = int(ecfg.get("max_new_tokens", 16384))
     temp = float(ecfg.get("temperature", 0.6))
     top_p = float(ecfg.get("top_p", 0.95))
     top_k = int(ecfg.get("top_k", 64))
@@ -241,7 +241,7 @@ def generate_frozen_with_vllm(
         adapter_path=adapter_path,
         has_images=has_images,
         has_videos=has_videos,
-        max_model_len=10240,
+        max_model_len=max(20480, max_new_tokens + 4096),
     )
     if on_model_loaded is not None:
         on_model_loaded()
@@ -359,12 +359,13 @@ def generate_musicprefs_with_vllm(
     enable_thinking = bool(cfg["model"].get("enable_thinking", True))
     system_prompt = str(cfg.get("system_prompt") or "")
 
+    max_new_tokens = int(ecfg.get("max_new_tokens", 16384))
     llm, lora_req = _init_vllm_engine(
         model_id=model_id,
         adapter_path=adapter_path,
         has_images=False,
         has_videos=False,
-        max_model_len=6144,
+        max_model_len=max(20480, max_new_tokens + 4096),
     )
     if on_model_loaded is not None:
         on_model_loaded()
@@ -374,7 +375,7 @@ def generate_musicprefs_with_vllm(
         temperature=temp if temp > 0 else 0.0,
         top_p=float(ecfg.get("top_p", 0.95)) if temp > 0 else 1.0,
         top_k=int(ecfg.get("top_k", 64)) if temp > 0 else -1,
-        max_tokens=int(ecfg.get("max_new_tokens", 3072)),
+        max_tokens=max_new_tokens,
         skip_special_tokens=False,
     )
 

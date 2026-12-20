@@ -417,7 +417,7 @@ def _generate_pending_hf_rows(
     on_progress_save: Callable[[], None] | None,
 ) -> None:
     ecfg = cfg["eval"]
-    max_new_tokens = int(ecfg.get("max_new_tokens", 3072))
+    max_new_tokens = int(ecfg.get("max_new_tokens", 16384))
     text_bs = max(1, int(ecfg.get("batch_size", 8)))
     video_bs = max(1, int(ecfg.get("video_batch_size", 4)))
     temp = float(ecfg.get("temperature", 0.6))

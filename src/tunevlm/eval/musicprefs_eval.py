@@ -299,7 +299,7 @@ def generate_musicprefs_audio(
                 on_model_loaded()
             model.eval()
 
-            max_new_tokens = int(ecfg.get("max_new_tokens", 3072))
+            max_new_tokens = int(ecfg.get("max_new_tokens", 16384))
             bs = max(1, int(ecfg.get("batch_size", 8)))
             temp = float(ecfg.get("temperature", 0.6))
             top_p = float(ecfg.get("top_p", 0.95))
