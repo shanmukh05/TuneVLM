@@ -988,6 +988,46 @@ def eval_frozen(
     print(json.dumps(res, indent=2))
 
 
+@app.function(
+    image=vllm_image,
+    cpu=1,
+    memory=1024,
+    timeout=3600 * 4,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_vllm_musicprefs_pipeline_remote(
+    run_name: str,
+    model_path: str | None = None,
+    adapter_path: str | None = None,
+    seconds: float = 10.0,
+    limit: int | None = None,
+    skip_generate: bool = False,
+    skip_score: bool = False,
+) -> dict:
+    """Server-side MusicPrefs orchestrator: vLLM A100 gen -> CPU Node render -> L4 V1-exact leaderboard."""
+    out: dict = {}
+    if not skip_generate:
+        out["vllm_generation"] = run_vllm_musicprefs_gen_remote.remote(
+            run_name=run_name,
+            model_path=model_path,
+            adapter_path=adapter_path,
+            limit=limit,
+        )
+        out["rendering"] = run_render_musicprefs_remote.remote(
+            run_name=run_name,
+            seconds=seconds,
+        )
+    if not skip_score:
+        out["leaderboard"] = run_musicprefs_score_remote.remote(
+            run_name=run_name,
+            seconds=seconds,
+            include_v1_baselines=True,
+            limit=limit,
+        )
+    return out
+
+
 @app.local_entrypoint()
 def eval_musicprefs(
     run_name: str = "tunevlm_base_gemma4_12b",
@@ -1003,33 +1043,44 @@ def eval_musicprefs(
     limit: int = 0,
     skip_generate: bool = False,
     skip_score: bool = False,
+    spawn: bool = False,
 ) -> None:
+    if not provider and engine == "vllm":
+        pipe_kwargs = dict(
+            run_name=run_name,
+            model_path=model_path or None,
+            adapter_path=adapter_path or None,
+            seconds=seconds,
+            limit=limit or None,
+            skip_generate=skip_generate,
+            skip_score=skip_score,
+        )
+        if spawn:
+            fc = run_vllm_musicprefs_pipeline_remote.spawn(**pipe_kwargs)
+            print(
+                json.dumps(
+                    {"spawned": True, "function": "run_vllm_musicprefs_pipeline_remote", "call_id": fc.object_id},
+                    indent=2,
+                )
+            )
+            return
+        print(json.dumps(run_vllm_musicprefs_pipeline_remote.remote(**pipe_kwargs), indent=2))
+        return
+
     out: dict = {}
     if not skip_generate:
-        if not provider and engine == "vllm":
-            out["vllm_generation"] = run_vllm_musicprefs_gen_remote.remote(
-                run_name=run_name,
-                model_path=model_path or None,
-                adapter_path=adapter_path or None,
-                limit=limit or None,
-            )
-            out["rendering"] = run_render_musicprefs_remote.remote(
-                run_name=run_name,
-                seconds=seconds,
-            )
-        else:
-            out["generation"] = run_musicprefs_gen_remote.remote(
-                run_name=run_name,
-                model_path=model_path or None,
-                adapter_path=adapter_path or None,
-                provider=provider or None,
-                with_docs=with_docs,
-                thinking_level=thinking_level or None,
-                seconds=seconds,
-                attempts=attempts,
-                concurrency=concurrency,
-                limit=limit or None,
-            )
+        out["generation"] = run_musicprefs_gen_remote.remote(
+            run_name=run_name,
+            model_path=model_path or None,
+            adapter_path=adapter_path or None,
+            provider=provider or None,
+            with_docs=with_docs,
+            thinking_level=thinking_level or None,
+            seconds=seconds,
+            attempts=attempts,
+            concurrency=concurrency,
+            limit=limit or None,
+        )
     if not skip_score:
         out["leaderboard"] = run_musicprefs_score_remote.remote(
             run_name=run_name,

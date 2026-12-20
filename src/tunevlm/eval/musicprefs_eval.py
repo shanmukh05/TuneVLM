@@ -662,15 +662,22 @@ class _V1MusicPrefsEmbedders:
     def audiobox_scores(self, wav_paths: list[Path]) -> list[dict[str, float]]:
         if not wav_paths or not self._check_audiobox():
             return [{} for _ in wav_paths]
-        import soundfile as sf
         import torch
+
+        try:
+            import soundfile as sf
+        except ImportError:
+            sf = None
 
         out: list[dict[str, float]] = []
         for i in range(0, len(wav_paths), 16):
             batch = []
             for p in wav_paths[i : i + 16]:
-                arr, sr = sf.read(str(p), dtype="float32", always_2d=True)
-                batch.append({"path": torch.from_numpy(arr.T.copy()), "sample_rate": int(sr)})
+                if sf is not None:
+                    arr, sr = sf.read(str(p), dtype="float32", always_2d=True)
+                    batch.append({"path": torch.from_numpy(arr.T.copy()), "sample_rate": int(sr)})
+                else:
+                    batch.append({"path": str(p)})
             preds = self.audiobox.forward(batch)
             for pred in preds:
                 out.append(
