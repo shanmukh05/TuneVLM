@@ -159,6 +159,7 @@ def _build_base_train_image() -> modal.Image:
             .run_commands("cd /app && npm ci --omit=dev")
             .pip_install("pyarrow>=18.0.0,<21.0.0", "numpy>=1.26.4,<2.0")
             .pip_install("liger-kernel>=0.5.10")
+            .apt_install("libpipewire-0.3-0", "libasound2", "libpulse0", "libjack-jackd2-0")
         )
         prompts_csv = REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
         if prompts_csv.is_file():
@@ -288,6 +289,7 @@ def _build_grpo_vllm_image(base: modal.Image) -> modal.Image:
                 copy=True,
             )
             .run_commands("cd /app && npm ci --omit=dev")
+            .apt_install("libpipewire-0.3-0", "libasound2", "libpulse0", "libjack-jackd2-0")
         )
     return _attach_local_sources(img)
 
@@ -878,8 +880,19 @@ def eval_frozen(
     modalities: str = "text,edit,image,video",
     limit: int = 0,
     neural_scorers: bool = True,
+    score_only: bool = False,
 ) -> None:
-    if provider:
+    if score_only:
+        res = run_score_frozen_remote.remote(
+            run_name=run_name,
+            model_path=model_path or None,
+            adapter_path=adapter_path or None,
+            modalities=modalities,
+            limit=limit or None,
+            neural_scorers=neural_scorers,
+            extra_metadata={"engine": engine, "score_only": True},
+        )
+    elif provider:
         res = run_provider_eval_remote.remote(
             run_name=run_name,
             provider=provider,

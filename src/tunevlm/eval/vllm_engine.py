@@ -125,7 +125,7 @@ def _init_vllm_engine(
     adapter_path: str | None,
     has_images: bool,
     has_videos: bool,
-    max_model_len: int = 8192,
+    max_model_len: int = 10240,
     gpu_memory_utilization: float = 0.90,
 ) -> tuple[Any, Any | None]:
     """Initialize `vllm.LLM` for Gemma 4 12B with optional LoRA adapter support."""
@@ -241,7 +241,7 @@ def generate_frozen_with_vllm(
         adapter_path=adapter_path,
         has_images=has_images,
         has_videos=has_videos,
-        max_model_len=8192,
+        max_model_len=10240,
     )
     if on_model_loaded is not None:
         on_model_loaded()

@@ -496,6 +496,8 @@ def _cmd_eval_frozen(args: argparse.Namespace) -> None:
             cmd.extend(["--limit", str(args.limit)])
         if args.no_neural_scorers:
             cmd.append("--no-neural-scorers")
+        if args.score_only:
+            cmd.append("--score-only")
         console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
         rc = subprocess.call(cmd)
         if rc == 0:
@@ -956,6 +958,7 @@ def build_parser() -> argparse.ArgumentParser:
     ef.add_argument("--modalities", default="text,edit,image,video")
     ef.add_argument("--limit", type=int, default=None)
     ef.add_argument("--no-neural-scorers", action="store_true")
+    ef.add_argument("--score-only", action="store_true", help="Re-score cached raw_generations.jsonl on L4 without LLM gen")
     ef.add_argument("--modal", action="store_true", help="Launch on Modal A100-80GB GPU")
     ef.add_argument("--dry-run", action="store_true")
     ef.set_defaults(func=_cmd_eval_frozen)

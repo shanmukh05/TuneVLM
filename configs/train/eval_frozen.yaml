@@ -4,7 +4,7 @@ eval_file: "packed/eval_frozen.jsonl"
 references_file: "packed/eval_frozen_references.jsonl"
 
 eval:
-  max_new_tokens: 3072
+  max_new_tokens: 5120                 # Strudel mini-notation is ~1.8 chars/tok; 3072 truncated ~50% of 30s scripts
   batch_size: 8                        # Left-padded batched generation for text/edit/image on A100-80GB
   video_batch_size: 4                  # Batch size for silent video clips (auto-falls back on OOM/shape mismatch)
   temperature: 0.6                     # Mild sampling (or set 0.0 for greedy) for reproducible benchmarking
