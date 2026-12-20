@@ -126,7 +126,7 @@ def _init_vllm_engine(
     has_images: bool,
     has_videos: bool,
     max_model_len: int = 20480,
-    gpu_memory_utilization: float = 0.90,
+    gpu_memory_utilization: float = 0.85,
 ) -> tuple[Any, Any | None]:
     """Initialize `vllm.LLM` for Gemma 4 12B with optional LoRA adapter support."""
     from vllm import LLM

@@ -722,6 +722,14 @@ def _resolve_modal_model_and_adapter(
     return resolved_model, resolved_adapter
 
 
+VLLM_ENV = {
+    **{k: v for k, v in COMMON_ENV.items() if k != "PYTORCH_CUDA_ALLOC_CONF"},
+    "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+    "VLLM_CACHE_ROOT": "/hf-cache/vllm",
+    "FLASHINFER_WORKSPACE_DIR": "/hf-cache/flashinfer",
+}
+
+
 @app.function(
     image=vllm_image,
     gpu="A100-80GB",
@@ -729,7 +737,7 @@ def _resolve_modal_model_and_adapter(
     memory=49152,
     timeout=3600 * 2,
     volumes=VOLUMES,
-    env={**COMMON_ENV, "VLLM_WORKER_MULTIPROC_METHOD": "spawn"},
+    env=VLLM_ENV,
     secrets=SECRETS,
 )
 def run_vllm_eval_gen_remote(
@@ -810,7 +818,7 @@ def run_score_frozen_remote(
     memory=49152,
     timeout=3600 * 1,
     volumes=VOLUMES,
-    env={**COMMON_ENV, "VLLM_WORKER_MULTIPROC_METHOD": "spawn"},
+    env=VLLM_ENV,
     secrets=SECRETS,
 )
 def run_vllm_musicprefs_gen_remote(
@@ -874,6 +882,41 @@ def run_render_musicprefs_remote(
     return res
 
 
+@app.function(
+    image=vllm_image,
+    cpu=1,
+    memory=1024,
+    timeout=3600 * 4,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_vllm_eval_pipeline_remote(
+    run_name: str,
+    model_path: str | None = None,
+    adapter_path: str | None = None,
+    modalities: str = "text,edit,image,video",
+    limit: int | None = None,
+    neural_scorers: bool = True,
+) -> dict:
+    """Server-side orchestrator: vLLM A100 generation -> L4 scoring (immune to local network drops)."""
+    gen_meta = run_vllm_eval_gen_remote.remote(
+        run_name=run_name,
+        model_path=model_path,
+        adapter_path=adapter_path,
+        modalities=modalities,
+        limit=limit,
+    )
+    return run_score_frozen_remote.remote(
+        run_name=run_name,
+        model_path=model_path,
+        adapter_path=adapter_path,
+        modalities=modalities,
+        limit=limit,
+        neural_scorers=neural_scorers,
+        extra_metadata={"engine": "vllm", "vllm_gen_stats": gen_meta},
+    )
+
+
 @app.local_entrypoint()
 def eval_frozen(
     run_name: str = "base_gemma4_12b_it",
@@ -889,9 +932,10 @@ def eval_frozen(
     limit: int = 0,
     neural_scorers: bool = True,
     score_only: bool = False,
+    spawn: bool = False,
 ) -> None:
     if score_only:
-        res = run_score_frozen_remote.remote(
+        kwargs = dict(
             run_name=run_name,
             model_path=model_path or None,
             adapter_path=adapter_path or None,
@@ -900,6 +944,11 @@ def eval_frozen(
             neural_scorers=neural_scorers,
             extra_metadata={"engine": engine, "score_only": True},
         )
+        if spawn:
+            fc = run_score_frozen_remote.spawn(**kwargs)
+            print(json.dumps({"spawned": True, "function": "run_score_frozen_remote", "call_id": fc.object_id}, indent=2))
+            return
+        res = run_score_frozen_remote.remote(**kwargs)
     elif provider:
         res = run_provider_eval_remote.remote(
             run_name=run_name,
@@ -914,22 +963,19 @@ def eval_frozen(
             neural_scorers=neural_scorers,
         )
     elif engine == "vllm":
-        gen_meta = run_vllm_eval_gen_remote.remote(
-            run_name=run_name,
-            model_path=model_path or None,
-            adapter_path=adapter_path or None,
-            modalities=modalities,
-            limit=limit or None,
-        )
-        res = run_score_frozen_remote.remote(
+        pipe_kwargs = dict(
             run_name=run_name,
             model_path=model_path or None,
             adapter_path=adapter_path or None,
             modalities=modalities,
             limit=limit or None,
             neural_scorers=neural_scorers,
-            extra_metadata={"engine": "vllm", "vllm_gen_stats": gen_meta},
         )
+        if spawn:
+            fc = run_vllm_eval_pipeline_remote.spawn(**pipe_kwargs)
+            print(json.dumps({"spawned": True, "function": "run_vllm_eval_pipeline_remote", "call_id": fc.object_id}, indent=2))
+            return
+        res = run_vllm_eval_pipeline_remote.remote(**pipe_kwargs)
     else:
         res = run_eval_remote.remote(
             run_name=run_name,
