@@ -360,6 +360,8 @@ def _cmd_train_sft(args: argparse.Namespace) -> None:
         if getattr(args, "detach", False):
             cmd.append("--detach")
         cmd.extend(["src/tunevlm/modal_apps/train_jobs.py::train_sft", "--stage", args.stage])
+        if getattr(args, "detach", False):
+            cmd.append("--spawn")
         if args.smoke_steps:
             cmd.extend(["--smoke-steps", str(args.smoke_steps)])
         if args.limit:
@@ -429,6 +431,8 @@ def _cmd_train_grpo(args: argparse.Namespace) -> None:
         if getattr(args, "detach", False):
             cmd.append("--detach")
         cmd.append("src/tunevlm/modal_apps/train_jobs.py::train_grpo")
+        if getattr(args, "detach", False):
+            cmd.append("--spawn")
         if args.smoke_steps:
             cmd.extend(["--smoke-steps", str(args.smoke_steps)])
         if args.limit:

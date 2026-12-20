@@ -481,8 +481,9 @@ def train_sft(
     base_model_id: str = "",
     push_to_hub_repo: str = "",
     no_push_to_hub: bool = False,
+    spawn: bool = False,
 ) -> None:
-    res = run_sft_remote.remote(
+    kwargs = dict(
         stage=stage,
         smoke_steps=smoke_steps or None,
         limit=limit or None,
@@ -491,6 +492,11 @@ def train_sft(
         push_to_hub_repo=push_to_hub_repo or None,
         no_push_to_hub=no_push_to_hub,
     )
+    if spawn:
+        fc = run_sft_remote.spawn(**kwargs)
+        print(json.dumps({"spawned": True, "function": "run_sft_remote", "call_id": fc.object_id}, indent=2))
+        return
+    res = run_sft_remote.remote(**kwargs)
     print(json.dumps(res, indent=2))
 
 
@@ -517,14 +523,20 @@ def train_grpo(
     merged_sft_model: str = "",
     push_to_hub_repo: str = "",
     no_push_to_hub: bool = False,
+    spawn: bool = False,
 ) -> None:
-    res = run_grpo_remote.remote(
+    kwargs = dict(
         smoke_steps=smoke_steps or None,
         limit=limit or None,
         merged_sft_model=merged_sft_model or None,
         push_to_hub_repo=push_to_hub_repo or None,
         no_push_to_hub=no_push_to_hub,
     )
+    if spawn:
+        fc = run_grpo_remote.spawn(**kwargs)
+        print(json.dumps({"spawned": True, "function": "run_grpo_remote", "call_id": fc.object_id}, indent=2))
+        return
+    res = run_grpo_remote.remote(**kwargs)
     print(json.dumps(res, indent=2))
 
 
