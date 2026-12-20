@@ -497,7 +497,17 @@ def _cmd_eval_frozen(args: argparse.Namespace) -> None:
         if args.no_neural_scorers:
             cmd.append("--no-neural-scorers")
         console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
-        raise SystemExit(subprocess.call(cmd))
+        rc = subprocess.call(cmd)
+        if rc == 0:
+            from tunevlm.eval.sync import sync_eval_run_from_modal
+
+            local_root = Path(args.data_root or "datasets/v2")
+            console.print(
+                f"[cyan]Syncing eval_results/{args.run_name} to {local_root}/eval_results/ for QA Studio...[/cyan]"
+            )
+            sync_res = sync_eval_run_from_modal(local_root, run_name=args.run_name)
+            console.print_json(json.dumps(sync_res, indent=2))
+        raise SystemExit(rc)
 
     from tunevlm.train.config import load_train_config
 
@@ -573,7 +583,17 @@ def _cmd_eval_musicprefs(args: argparse.Namespace) -> None:
         if args.skip_score:
             cmd.append("--skip-score")
         console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
-        raise SystemExit(subprocess.call(cmd))
+        rc = subprocess.call(cmd)
+        if rc == 0 and not args.skip_score:
+            from tunevlm.eval.sync import sync_eval_run_from_modal
+
+            local_root = Path(args.data_root or "datasets/v2")
+            console.print(
+                f"[cyan]Syncing eval_results/musicprefs_{args.run_name} to {local_root}/eval_results/...[/cyan]"
+            )
+            sync_res = sync_eval_run_from_modal(local_root, run_name=f"musicprefs_{args.run_name}")
+            console.print_json(json.dumps(sync_res, indent=2))
+        raise SystemExit(rc)
 
     from tunevlm.eval.musicprefs_eval import (
         DEFAULT_PROMPTS_CSV,
@@ -641,6 +661,29 @@ def _cmd_eval_musicprefs(args: argparse.Namespace) -> None:
                 )
             console.print(tbl)
 
+    console.print_json(json.dumps(out, indent=2))
+
+
+def _cmd_eval_sync(args: argparse.Namespace) -> None:
+    _load_dotenv()
+    from tunevlm.eval.sync import sync_eval_media_to_local, sync_eval_run_from_modal
+
+    local_root = Path(args.data_root or "datasets/v2")
+    out: dict = {}
+    if args.media:
+        out["media_sync"] = sync_eval_media_to_local(
+            local_root,
+            modal_volume=args.modal_volume,
+            include_mp4=not args.no_mp4,
+            workers=args.workers,
+        )
+    if args.run_name or args.all or not args.media:
+        out["eval_runs_sync"] = sync_eval_run_from_modal(
+            local_root,
+            run_name=args.run_name,
+            modal_volume=args.modal_volume,
+            sync_all=args.all or not args.run_name,
+        )
     console.print_json(json.dumps(out, indent=2))
 
 
@@ -936,6 +979,19 @@ def build_parser() -> argparse.ArgumentParser:
     em.add_argument("--modal", action="store_true", help="Generate on Modal A100-80GB + score on Modal L4")
     em.add_argument("--dry-run", action="store_true")
     em.set_defaults(func=_cmd_eval_musicprefs)
+
+    esync = esub.add_parser(
+        "sync",
+        help="Download Modal eval results and/or frozen eval media locally into datasets/v2/ for QA Studio",
+    )
+    esync.add_argument("--run-name", default=None, help="Specific eval run name to pull (omit or use --all for all)")
+    esync.add_argument("--all", action="store_true", help="Download all eval_results/* runs from Modal volume")
+    esync.add_argument("--media", action="store_true", help="Also download all frozen eval images/frames/audio/mp4")
+    esync.add_argument("--no-mp4", action="store_true", help="Skip .mp4 files when syncing media")
+    esync.add_argument("--workers", type=int, default=20)
+    esync.add_argument("--data-root", type=Path, default=None)
+    esync.add_argument("--modal-volume", default="tunelm-v2-data")
+    esync.set_defaults(func=_cmd_eval_sync)
 
     return p
 

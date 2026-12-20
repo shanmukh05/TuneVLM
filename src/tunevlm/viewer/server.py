@@ -315,7 +315,11 @@ def create_viewer_app(
             tags=body.tags,
             notes=body.notes,
         )
-        append_jsonl(root / "stages" / stage_id / "qa_reviews.jsonl", [review])
+        if stage_id.startswith("eval__"):
+            rev_path = root / "eval_results" / stage_id[len("eval__") :] / "qa_reviews.jsonl"
+        else:
+            rev_path = root / "stages" / stage_id / "qa_reviews.jsonl"
+        append_jsonl(rev_path, [review])
         return review.model_dump()
 
     @app.get("/api/rendered/{filename}")
@@ -332,6 +336,15 @@ def create_viewer_app(
             raise HTTPException(403, "Invalid media path")
         if target.is_file():
             return FileResponse(target)
+        # Transparently map samples/<stage>/... <-> stages/<stage>/... for local eval media
+        if rel_path.startswith("samples/"):
+            alt = (root / rel_path.replace("samples/", "stages/", 1)).resolve()
+            if root in alt.parents and alt.is_file():
+                return FileResponse(alt)
+        elif rel_path.startswith("stages/"):
+            alt = (root / rel_path.replace("stages/", "samples/", 1)).resolve()
+            if root in alt.parents and alt.is_file():
+                return FileResponse(alt)
 
         # Direct zero-disk HTTPS streaming from Private Hugging Face Dataset repo
         if resolved_hf_repo and hf_session is not None:

@@ -16,7 +16,7 @@ paths:
   hf_dataset_repo: "tensorfiend/code2music-omni"
   checkpoints_dir: "checkpoints/v2"
   modal_checkpoints_dir: "/vol/tunelm-v2-data/checkpoints"
-  results_dir: "results/v2_eval"
+  results_dir: "datasets/v2/eval_results"
   modal_results_dir: "/vol/tunelm-v2-data/eval_results"
   strudel_asset_cache: ".cache/strudel-assets"
   modal_strudel_asset_cache: "/strudel-cache"

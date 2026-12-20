@@ -810,7 +810,8 @@ function renderRefinementCard(rec) {
     const isBest = rec.best_round_idx === a.round_idx;
     btn.className = `round-tab ${a.round_idx === state.selectedRoundIdx ? 'active' : ''}`;
     const sc = a.diff_metrics?.composite_score != null ? ` · ${a.diff_metrics.composite_score.toFixed(2)}` : '';
-    btn.textContent = `Round ${a.round_idx}${isBest ? ' ★' : ''}${sc}`;
+    const baseLabel = a.label ? a.label : `Round ${a.round_idx}${isBest ? ' ★' : ''}`;
+    btn.textContent = `${baseLabel}${sc}`;
     btn.onclick = async () => {
       state.selectedRoundIdx = a.round_idx;
       renderRefinementCard(rec);

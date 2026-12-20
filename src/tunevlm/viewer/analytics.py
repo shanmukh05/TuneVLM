@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import json
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -29,8 +30,191 @@ def load_qa_map(stage_path: Path) -> dict[str, QAReviewRecord]:
     return out
 
 
+def _discover_eval_runs(data_root: Path) -> list[str]:
+    eval_root = data_root / "eval_results"
+    if not eval_root.is_dir():
+        return []
+    return sorted(
+        p.name
+        for p in eval_root.iterdir()
+        if p.is_dir() and (p / "predictions.jsonl").is_file()
+    )
+
+
+def _load_eval_run_records(data_root: Path, run_name: str) -> list[dict[str, Any]]:
+    """Load a downloaded frozen eval run joined with packed eval inputs & references for QA Studio."""
+    eval_dir = data_root / "eval_results" / run_name
+    preds_path = eval_dir / "predictions.jsonl"
+    if not preds_path.is_file():
+        return []
+
+    packed_dir = data_root / "packed"
+    rows_by_id: dict[str, dict[str, Any]] = {}
+    eval_jsonl = packed_dir / "eval_frozen.jsonl"
+    if eval_jsonl.is_file():
+        for line in eval_jsonl.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                rows_by_id[str(r["example_id"])] = r
+
+    refs_by_id: dict[str, dict[str, Any]] = {}
+    ref_jsonl = packed_dir / "eval_frozen_references.jsonl"
+    if ref_jsonl.is_file():
+        for line in ref_jsonl.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                refs_by_id[str(r["example_id"])] = r
+
+    qa_map = load_qa_map(eval_dir)
+    out: list[dict[str, Any]] = []
+
+    for line in preds_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        pred = json.loads(line)
+        ex_id = str(pred["example_id"])
+        row = rows_by_id.get(ex_id, {})
+        ref = refs_by_id.get(ex_id, {})
+        qa = qa_map.get(ex_id)
+        modality = str(pred.get("modality") or row.get("modality") or "text")
+        src_name = str(pred.get("source") or ref.get("source") or row.get("slice_name") or "eval")
+
+        if pred.get("audio_healthy"):
+            status = "accepted"
+        elif pred.get("render_valid"):
+            status = "accepted_floor"
+        elif pred.get("compile_valid"):
+            status = "refining"
+        else:
+            status = "rejected"
+
+        msgs = list(row.get("messages") or [])
+        user_prompt = ""
+        v1_code = ""
+        gold_code = ""
+        gold_thinking = ""
+        if msgs:
+            if msgs[-1].get("role") == "assistant":
+                gold_code = str(msgs[-1].get("content") or "")
+                gold_thinking = str(msgs[-1].get("thinking") or "")
+            if modality == "edit" and len(msgs) >= 3:
+                user_prompt = (
+                    f"[Initial] {msgs[0].get('content', '')}\n\n"
+                    f"[Edit Instruction] {msgs[2].get('content', '')}"
+                )
+                v1_code = str(msgs[1].get("content") or "")
+            else:
+                user_prompt = str(msgs[0].get("content") or "")
+
+        metrics = dict(pred.get("metrics") or {})
+        comp = metrics.get("composite_score")
+        diag_parts = []
+        if pred.get("render_error"):
+            diag_parts.append(f"Render error: {pred['render_error']}")
+        if pred.get("api_error"):
+            diag_parts.append(f"API error: {pred['api_error']}")
+        if not diag_parts:
+            diag_parts.append(
+                f"compile_valid={pred.get('compile_valid')} | "
+                f"render_valid={pred.get('render_valid')} | "
+                f"audio_healthy={pred.get('audio_healthy')}"
+            )
+
+        attempts = [
+            {
+                "round_idx": 0,
+                "label": f"Model ({run_name})",
+                "strudel_code": str(pred.get("strudel_code") or ""),
+                "thinking": str(pred.get("thinking") or ""),
+                "compile_valid": bool(pred.get("compile_valid")),
+                "diff_metrics": metrics,
+                "guardrails": {
+                    "passed": bool(pred.get("guardrails_passed", True)),
+                    "audio_leak_hits": list(pred.get("audio_leak_hits") or []),
+                },
+                "diagnostics": "\n".join(diag_parts),
+                "prompts": [
+                    {
+                        "style": str(pred.get("prompt_style") or modality),
+                        "text": user_prompt,
+                    }
+                ],
+                "rendered_wav_path": None,
+            }
+        ]
+        if gold_code:
+            attempts.append(
+                {
+                    "round_idx": 1,
+                    "label": "Gold Reference",
+                    "strudel_code": gold_code,
+                    "thinking": gold_thinking,
+                    "compile_valid": True,
+                    "diff_metrics": {"passed_gates": True},
+                    "guardrails": {"passed": True, "audio_leak_hits": []},
+                    "diagnostics": "Teacher-verified gold reference Strudel script from packed/eval_frozen.jsonl",
+                    "prompts": [],
+                    "rendered_wav_path": None,
+                }
+            )
+
+        images = [p for p in (row.get("images") or []) if p]
+        frames = [p for p in (row.get("video_frames") or []) if p]
+
+        extra: dict[str, Any] = {
+            "eval_run": run_name,
+            "compile_valid": bool(pred.get("compile_valid")),
+            "render_valid": bool(pred.get("render_valid")),
+            "audio_healthy": bool(pred.get("audio_healthy")),
+            "render_error": pred.get("render_error") or "",
+            "prompt_style": pred.get("prompt_style") or "",
+        }
+        if modality == "edit":
+            extra["v1_code"] = v1_code
+            extra["v2_code"] = str(pred.get("strudel_code") or "")
+
+        out.append(
+            {
+                "sample_id": ex_id,
+                "stage_id": f"eval__{run_name}",
+                "phase": "phase_b_generated",
+                "modality": modality,
+                "source": f"{modality}:{src_name}",
+                "seed_id": str(pred.get("sample_id") or ex_id),
+                "artist_id": str(ref.get("artist_id") or ""),
+                "license": "",
+                "duration_sec": float(row.get("duration_sec") or 24.0),
+                "est_bpm": metrics.get("gen_bpm") or metrics.get("ref_bpm"),
+                "genre_hint": modality,
+                "emotion_label": "",
+                "scene_category": "",
+                "cluster_id": None,
+                "audio_path": ref.get("reference_audio_path"),
+                "image_path": images[0] if images else None,
+                "frames_dir": None,
+                "frame_paths": frames,
+                "scene_cuts": list(row.get("scene_cuts") or []),
+                "music_brief": user_prompt,
+                "prep_metrics": {},
+                "extra": extra,
+                "status": status,
+                "best_round_idx": 0,
+                "best_composite_score": float(comp) if comp is not None else None,
+                "attempt_history": attempts,
+                "total_cost_usd": 0.0,
+                "total_tokens": 0,
+                "qa": qa.model_dump() if qa else {"verdict": "unreviewed", "tags": [], "notes": ""},
+            }
+        )
+
+    return sorted(out, key=lambda r: r["sample_id"])
+
+
 def load_stage_unified_records(data_root: Path, stage_id: str) -> list[dict[str, Any]]:
-    """Load Phase B candidates.jsonl merged with Phase A manifest.parquet so Viewer works at ANY phase."""
+    """Load Phase B candidates.jsonl merged with Phase A manifest.parquet (or downloaded eval runs)."""
+    if stage_id.startswith("eval__"):
+        return _load_eval_run_records(data_root, stage_id[len("eval__") :])
+
     sdir = data_root / "stages" / stage_id
     candidates = load_candidates(sdir)
     manifest = read_manifest_parquet(sdir / "manifest.parquet", SourceItem)
@@ -153,11 +337,27 @@ def build_overview(data_root: Path) -> dict[str, Any]:
             }
         )
 
+    # Include every downloaded frozen evaluation run as a first-class Studio tab
+    for run_name in _discover_eval_runs(data_root):
+        sid = f"eval__{run_name}"
+        recs = _load_eval_run_records(data_root, run_name)
+        status_counts = Counter(r["status"] for r in recs)
+        qa_counts = Counter(r["qa"]["verdict"] for r in recs)
+        stages.append(
+            {
+                "stage_id": sid,
+                "label": f"Eval · {run_name}",
+                "modality": "eval",
+                "total": len(recs),
+                "status_counts": dict(status_counts),
+                "qa_counts": dict(qa_counts),
+                "cost_usd": 0.0,
+            }
+        )
+
     packed_summary_path = data_root / "packed" / "dataset_summary.json"
     packed_summary = None
     if packed_summary_path.is_file():
-        import json
-
         packed_summary = json.loads(packed_summary_path.read_text(encoding="utf-8"))
 
     return {
