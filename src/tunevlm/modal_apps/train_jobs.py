@@ -87,6 +87,14 @@ def _build_secrets() -> list[modal.Secret]:
 SECRETS = _build_secrets()
 
 
+_PIPEWIRE_FIX_CMDS = (
+    "apt-get update && apt-get install -y --no-install-recommends software-properties-common",
+    "add-apt-repository -y ppa:pipewire-debian/pipewire-upstream",
+    "apt-get update && apt-get install -y --no-install-recommends libpipewire-0.3-0 libasound2 libpulse0 libjack-jackd2-0",
+    "cd /app && node -e 'import(\"node-web-audio-api\").then(m => { new m.OfflineAudioContext(2, 44100, 44100); console.log(\"node-web-audio-api OK\"); })'",
+)
+
+
 def _attach_local_sources(img: modal.Image) -> modal.Image:
     """Attach mutable local configs/prompts/verifier/tunevlm LAST so code edits never rebuild Docker layers."""
     if not modal.is_local():
@@ -159,7 +167,7 @@ def _build_base_train_image() -> modal.Image:
             .run_commands("cd /app && npm ci --omit=dev")
             .pip_install("pyarrow>=18.0.0,<21.0.0", "numpy>=1.26.4,<2.0")
             .pip_install("liger-kernel>=0.5.10")
-            .apt_install("libpipewire-0.3-0", "libasound2", "libpulse0", "libjack-jackd2-0")
+            .run_commands(*_PIPEWIRE_FIX_CMDS)
         )
         prompts_csv = REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
         if prompts_csv.is_file():
@@ -289,7 +297,7 @@ def _build_grpo_vllm_image(base: modal.Image) -> modal.Image:
                 copy=True,
             )
             .run_commands("cd /app && npm ci --omit=dev")
-            .apt_install("libpipewire-0.3-0", "libasound2", "libpulse0", "libjack-jackd2-0")
+            .run_commands(*_PIPEWIRE_FIX_CMDS)
         )
     return _attach_local_sources(img)
 
