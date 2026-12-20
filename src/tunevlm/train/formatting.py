@@ -252,6 +252,43 @@ def _find_last_subsequence(seq: list[int], subseq: list[int]) -> int | None:
     return None
 
 
+def estimate_row_token_length(row: dict[str, Any], *, max_video_frames: int = 24) -> int:
+    """Fast token-length estimate for length-grouped SFT batching (eliminates multimodal padding waste)."""
+    chars = 160  # system prompt overhead
+    for m in row.get("messages") or []:
+        chars += len(str(m.get("content") or "")) + len(str(m.get("thinking") or ""))
+    toks = max(64, chars // 3)
+    if row.get("images"):
+        toks += 280 * len([p for p in row["images"] if p])
+    elif row.get("video_frames"):
+        n_frames = min(len([p for p in row["video_frames"] if p]), max_video_frames)
+        toks += 75 * max(1, n_frames)
+    elif row.get("video_path"):
+        toks += 75 * max_video_frames
+    return toks
+
+
+def _extract_video_metadata_from_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Build exact 1 FPS VideoMetadata dicts whenever messages carry pre-sampled PIL frame lists."""
+    metas: list[dict[str, Any]] = []
+    for msg in messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "video" and isinstance(part.get("video"), list):
+                n = len(part["video"])
+                metas.append(
+                    {
+                        "fps": 1.0,
+                        "total_num_frames": n,
+                        "frames_indices": list(range(n)),
+                        "duration": float(n),
+                    }
+                )
+    return metas or None
+
+
 class Gemma4MultimodalCollator:
     """Data collator for Gemma 4 12B SFT supporting Text, 4-turn Edits, Image, and Video with strict loss masking.
 
@@ -307,14 +344,17 @@ class Gemma4MultimodalCollator:
             hf_dataset_repo=self.hf_dataset_repo,
         )
 
-        full = self.processor.apply_chat_template(
-            messages,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-            add_generation_prompt=False,
-            enable_thinking=self.enable_thinking,
-        )
+        chat_kwargs: dict[str, Any] = {
+            "tokenize": True,
+            "return_dict": True,
+            "return_tensors": "pt",
+            "add_generation_prompt": False,
+            "enable_thinking": self.enable_thinking,
+        }
+        v_meta = _extract_video_metadata_from_messages(messages)
+        if v_meta is not None:
+            chat_kwargs["video_metadata"] = v_meta
+        full = self.processor.apply_chat_template(messages, **chat_kwargs)
 
         input_ids: torch.Tensor = full["input_ids"][0]
         attention_mask: torch.Tensor = full["attention_mask"][0]

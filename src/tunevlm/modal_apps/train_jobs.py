@@ -158,6 +158,7 @@ def _build_base_train_image() -> modal.Image:
             )
             .run_commands("cd /app && npm ci --omit=dev")
             .pip_install("pyarrow>=18.0.0,<21.0.0", "numpy>=1.26.4,<2.0")
+            .pip_install("liger-kernel>=0.5.10")
         )
         prompts_csv = REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
         if prompts_csv.is_file():
@@ -212,12 +213,9 @@ def _build_musicprefs_score_image() -> modal.Image:
     return img
 
 
-def _build_vllm_image() -> modal.Image:
-    """Clean production vLLM image for Gemma 4 12B offline batch eval and future online deployment.
-
-    Isolated from `train_image` and `musicprefs_score_image` so `vllm` has zero NumPy/PyArrow/CLAP conflicts.
-    """
-    img = (
+def _build_vllm_base_image() -> modal.Image:
+    """Cached base vLLM image (vllm + transformers>=5.10) shared by fast eval, deployment, and GRPO."""
+    return (
         modal.Image.from_registry("nvidia/cuda:12.6.2-cudnn-devel-ubuntu22.04", add_python="3.12")
         .apt_install("git", "ca-certificates", "libgl1", "libglib2.0-0")
         .pip_install(
@@ -230,6 +228,11 @@ def _build_vllm_image() -> modal.Image:
             "numpy",
         )
     )
+
+
+def _build_vllm_image(base: modal.Image) -> modal.Image:
+    """Clean production vLLM image for Gemma 4 12B offline batch eval and future online deployment."""
+    img = base
     if modal.is_local():
         img = (
             img.add_local_dir(str(REPO_ROOT / "configs"), "/app/configs")
@@ -244,9 +247,56 @@ def _build_vllm_image() -> modal.Image:
     return img
 
 
+def _build_grpo_vllm_image(base: modal.Image) -> modal.Image:
+    """Stage 3 GRPO image inheriting cached `vllm_base`: TRL vLLM server + PEFT + Liger + Node Superdough + audio rewards."""
+    img = (
+        base.apt_install("ffmpeg", "libsndfile1", "curl")
+        .run_commands(
+            "curl -fsSL https://deb.nodesource.com/setup_22.x | bash -",
+            "apt-get install -y nodejs",
+            "node -v && npm -v",
+        )
+        .pip_install(
+            "trl>=0.16.0",
+            "peft>=0.14.0",
+            "accelerate>=1.4.0",
+            "datasets>=3.2.0",
+            "wandb>=0.19.0",
+            "liger-kernel>=0.5.10",
+            "librosa>=0.10.2",
+            "soundfile>=0.12.1",
+            "scipy>=1.14.0",
+            "rich>=13.9.0",
+            "audiobox-aesthetics>=0.0.4",
+            "ftfy",
+            "braceexpand",
+            "webdataset",
+            "torchlibrosa",
+            "wget",
+            "progressbar",
+            "h5py",
+        )
+        .run_commands("pip install --no-deps 'laion-clap>=1.1.7'")
+    )
+    if modal.is_local():
+        img = (
+            img.add_local_file(str(REPO_ROOT / "package.json"), "/app/package.json", copy=True)
+            .add_local_file(str(REPO_ROOT / "package-lock.json"), "/app/package-lock.json", copy=True)
+            .add_local_file(
+                str(REPO_ROOT / "verifier" / "patch-kabelsalat.mjs"),
+                "/app/verifier/patch-kabelsalat.mjs",
+                copy=True,
+            )
+            .run_commands("cd /app && npm ci --omit=dev")
+        )
+    return _attach_local_sources(img)
+
+
+_vllm_base = _build_vllm_base_image()
 train_image = _attach_local_sources(_build_base_train_image())
 musicprefs_score_image = _build_musicprefs_score_image()
-vllm_image = _build_vllm_image()
+vllm_image = _build_vllm_image(_vllm_base)
+grpo_vllm_image = _build_grpo_vllm_image(_vllm_base)
 
 
 @app.function(
@@ -333,13 +383,13 @@ def run_merge_remote(
 
 
 @app.function(
-    image=train_image,
-    gpu="H100",
-    cpu=12,
-    memory=65536,
+    image=grpo_vllm_image,
+    gpu="H100:2",
+    cpu=14,
+    memory=98304,
     timeout=3600 * 12,
     volumes=VOLUMES,
-    env=COMMON_ENV,
+    env={**COMMON_ENV, "VLLM_WORKER_MULTIPROC_METHOD": "spawn"},
     secrets=SECRETS,
 )
 def run_grpo_remote(

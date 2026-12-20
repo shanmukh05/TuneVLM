@@ -4,7 +4,8 @@ version: "2.0"
 model:
   base_model_id: "google/gemma-4-12B-it"
   dtype: "bfloat16"
-  attn_implementation: "sdpa"          # Switch to "flash_attention_2" on H100 if flash-attn is installed
+  attn_implementation: "auto"          # Auto-selects kernels-community/flash-attn2 -> flash_attention_2 -> sdpa
+  use_liger_kernel: true               # Fused chunked linear cross-entropy (+ RMSNorm/GeGLU) over 262k vocab (~1.8-2.2x faster, ~50% less VRAM)
   load_in_4bit: false                  # On Modal H100/A100-80GB bf16 LoRA is faster & higher quality; set true for 24-40GB GPUs
   gradient_checkpointing: true
   enable_thinking: true

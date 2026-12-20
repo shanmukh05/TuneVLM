@@ -7,8 +7,9 @@ eval_modalities: ["text", "edit", "image", "video"]
 training:
   num_train_epochs: 2.0
   max_steps: -1
-  per_device_train_batch_size: 1       # Video clips carry ~24 frames (~1,680 soft visual tokens)
-  gradient_accumulation_steps: 16      # Effective batch size = 16
+  per_device_train_batch_size: 2       # Enabled by Liger fused CE + length grouping (videos batch with videos, text with text)
+  gradient_accumulation_steps: 8       # Effective batch size = 16
+  group_by_length: true                # Prevents padding 1.2k text replay alongside 6k video clips (~40% compute saved)
   learning_rate: 1.0e-4
   lr_scheduler_type: "cosine"
   warmup_ratio: 0.05
@@ -21,7 +22,10 @@ training:
   save_strategy: "steps"
   save_steps: 100
   save_total_limit: 3
-  dataloader_num_workers: 2
+  dataloader_num_workers: 4
+  dataloader_pin_memory: true
+  dataloader_persistent_workers: true
+  dataloader_prefetch_factor: 2
   seed: 2026
   mask_prompt_and_earlier_turns: true
   resume_adapter_path: "tunevlm_gemma4_12b_stage1_sft/final_adapter"

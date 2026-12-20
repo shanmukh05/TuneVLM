@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import time
+import urllib.request
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -11,7 +14,12 @@ from typing import Any
 
 from tunevlm.train.formatting import _subsample_indices, example_to_gemma4_messages, load_packed_jsonl
 from tunevlm.train.rewards import StrudelGRPORewardFunction
-from tunevlm.train.sft import _ListDataset, merge_lora_adapter
+from tunevlm.train.sft import (
+    _ListDataset,
+    _maybe_patch_liger_gemma4,
+    _resolve_attn_implementation,
+    merge_lora_adapter,
+)
 from tunevlm.train.tracking import (
     build_volume_commit_callback,
     configure_wandb_env,
@@ -66,6 +74,54 @@ def _prepare_grpo_rows(
             }
         )
     return out
+
+
+def _start_local_vllm_server(
+    *,
+    model_path: str,
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    gpu_id: int = 0,
+    gpu_memory_utilization: float = 0.85,
+    max_model_len: int = 6144,
+    startup_timeout_sec: int = 360,
+) -> subprocess.Popen[Any]:
+    """Launch `trl vllm-serve` pinned to a dedicated GPU and wait for /health/ to return 200."""
+    env = dict(os.environ)
+    env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+    cmd = [
+        "trl",
+        "vllm-serve",
+        "--model",
+        str(model_path),
+        "--host",
+        str(host),
+        "--port",
+        str(port),
+        "--dtype",
+        "bfloat16",
+        "--gpu-memory-utilization",
+        str(gpu_memory_utilization),
+        "--max-model-len",
+        str(max_model_len),
+    ]
+    print(f"[grpo-vllm] Launching server on GPU {gpu_id}: {' '.join(cmd)}", flush=True)
+    proc = subprocess.Popen(cmd, env=env)
+    health_url = f"http://{host}:{port}/health/"
+    deadline = time.time() + startup_timeout_sec
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"trl vllm-serve exited prematurely with code {proc.returncode}")
+        try:
+            with urllib.request.urlopen(health_url, timeout=3) as resp:
+                if resp.status == 200:
+                    print(f"[grpo-vllm] Server healthy at {health_url}", flush=True)
+                    return proc
+        except Exception:
+            pass
+        time.sleep(3.0)
+    proc.terminate()
+    raise TimeoutError(f"trl vllm-serve did not become healthy at {health_url} within {startup_timeout_sec}s")
 
 
 def run_grpo_stage(
@@ -154,104 +210,179 @@ def run_grpo_stage(
 
     dtype_name = str(cfg["model"].get("dtype", "bfloat16"))
     torch_dtype = torch.bfloat16 if dtype_name == "bfloat16" else torch.float16
-    model = AutoModelForMultimodalLM.from_pretrained(
-        str(merged_model_path),
-        dtype=torch_dtype,
-        device_map="auto",
-        attn_implementation=cfg["model"].get("attn_implementation", "sdpa"),
-    )
-    model.config.use_cache = False
 
-    lcfg = cfg["lora"]
-    peft_cfg = LoraConfig(
-        r=int(lcfg.get("r", 32)),
-        lora_alpha=int(lcfg.get("lora_alpha", 64)),
-        lora_dropout=float(lcfg.get("lora_dropout", 0.05)),
-        bias=str(lcfg.get("bias", "none")),
-        target_modules=list(lcfg["target_modules"]),
-        task_type="CAUSAL_LM",
-    )
+    want_vllm = bool(gcfg.get("use_vllm", True))
+    vllm_mode = str(gcfg.get("vllm_mode", "server"))
+    vllm_host = str(gcfg.get("vllm_server_host", "127.0.0.1"))
+    vllm_port = int(gcfg.get("vllm_server_port", 8000))
+    vllm_proc: subprocess.Popen[Any] | None = None
+    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
 
-    prepared = _prepare_grpo_rows(
-        raw_rows,
-        data_root=data_root,
-        system_prompt=cfg.get("system_prompt", ""),
-        prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
-        max_video_frames=int(vcfg.get("max_frames", 24)),
-        video_reward_keyframes=int(cfg["reward"].get("video_reward_keyframes", 6)),
-        hf_dataset_repo=hf_repo,
-    )
-    # Use map-style Python dataset to avoid PyArrow schema conflicts across mixed text/image/video prompts
-    train_ds = _ListDataset(prepared)
+    if want_vllm:
+        try:
+            import vllm  # noqa: F401
+        except Exception as exc:
+            print(f"[grpo] vLLM not installed ({exc}); falling back to HF generate().", flush=True)
+            want_vllm = False
 
-    is_smoke = smoke_steps is not None
-    report_to, run_name = configure_wandb_env(
-        cfg,
-        run_name=f"tunevlm-{cfg['stage_name']}",
-        is_smoke=is_smoke,
-    )
-    max_steps = int(smoke_steps) if smoke_steps is not None else int(gcfg.get("max_steps", 300))
-    grpo_kwargs: dict[str, Any] = {
-        "output_dir": str(out_dir),
-        "run_name": run_name,
-        "max_steps": max_steps,
-        "per_device_train_batch_size": int(gcfg.get("per_device_train_batch_size", 1)),
-        "gradient_accumulation_steps": int(gcfg.get("gradient_accumulation_steps", 8)),
-        "num_generations": int(gcfg.get("num_generations", 6)),
-        "max_prompt_length": int(gcfg.get("max_prompt_length", 2560)),
-        "max_completion_length": int(gcfg.get("max_completion_length", 3072)),
-        "learning_rate": float(gcfg.get("learning_rate", 5.0e-6)),
-        "lr_scheduler_type": str(gcfg.get("lr_scheduler_type", "cosine")),
-        "beta": float(gcfg.get("beta", 0.04)),
-        "temperature": float(gcfg.get("temperature", 1.0)),
-        "top_p": float(gcfg.get("top_p", 0.95)),
-        "top_k": int(gcfg.get("top_k", 64)),
-        "bf16": bool(gcfg.get("bf16", True)),
-        "logging_steps": int(gcfg.get("logging_steps", 5)),
-        "save_steps": int(gcfg.get("save_steps", 50)),
-        "save_total_limit": int(gcfg.get("save_total_limit", 4)),
-        "remove_unused_columns": False,
-        "report_to": report_to,
-        "seed": int(gcfg.get("seed", 2026)),
-    }
-    import inspect
-
-    grpo_sig = inspect.signature(GRPOConfig.__init__).parameters
-    warmup_val = float(gcfg.get("warmup_ratio", 0.05))
-    if "warmup_ratio" in grpo_sig:
-        grpo_kwargs["warmup_ratio"] = warmup_val
+    if want_vllm and vllm_mode == "server":
+        if n_gpus >= 2:
+            # Pin vLLM server to GPU 0 and GRPO trainer to GPU 1 (zero VRAM contention!)
+            vllm_proc = _start_local_vllm_server(
+                model_path=str(merged_model_path),
+                host=vllm_host,
+                port=vllm_port,
+                gpu_id=0,
+                gpu_memory_utilization=float(gcfg.get("vllm_gpu_memory_utilization", 0.85)),
+                max_model_len=int(gcfg.get("vllm_max_model_len", 6144)),
+            )
+            torch.cuda.set_device(1)
+            device_map: Any = {"": 1}
+        else:
+            print(
+                f"[grpo] Only {n_gpus} GPU visible; switching vllm_mode from 'server' -> 'colocate'.",
+                flush=True,
+            )
+            vllm_mode = "colocate"
+            device_map = "auto"
     else:
-        grpo_kwargs["warmup_steps"] = warmup_val
-    if "chat_template_kwargs" in grpo_sig:
-        grpo_kwargs["chat_template_kwargs"] = {
-            "enable_thinking": bool(cfg["model"].get("enable_thinking", True))
+        device_map = "auto"
+
+    try:
+        if bool(cfg["model"].get("use_liger_kernel", True)):
+            _maybe_patch_liger_gemma4()
+
+        attn_impl = _resolve_attn_implementation(cfg["model"].get("attn_implementation"))
+        try:
+            model = AutoModelForMultimodalLM.from_pretrained(
+                str(merged_model_path),
+                dtype=torch_dtype,
+                device_map=device_map,
+                attn_implementation=attn_impl,
+            )
+            print(f"[grpo] Loaded {merged_model_path} with attn_implementation={attn_impl}", flush=True)
+        except Exception as exc:
+            if attn_impl != "sdpa":
+                print(f"[grpo] attn_implementation={attn_impl!r} unavailable ({exc}); falling back to 'sdpa'.")
+                model = AutoModelForMultimodalLM.from_pretrained(
+                    str(merged_model_path),
+                    dtype=torch_dtype,
+                    device_map=device_map,
+                    attn_implementation="sdpa",
+                )
+            else:
+                raise
+        model.config.use_cache = False
+
+        lcfg = cfg["lora"]
+        peft_cfg = LoraConfig(
+            r=int(lcfg.get("r", 32)),
+            lora_alpha=int(lcfg.get("lora_alpha", 64)),
+            lora_dropout=float(lcfg.get("lora_dropout", 0.05)),
+            bias=str(lcfg.get("bias", "none")),
+            target_modules=list(lcfg["target_modules"]),
+            task_type="CAUSAL_LM",
+        )
+
+        prepared = _prepare_grpo_rows(
+            raw_rows,
+            data_root=data_root,
+            system_prompt=cfg.get("system_prompt", ""),
+            prefer_mp4=bool(vcfg.get("prefer_mp4", False)),
+            max_video_frames=int(vcfg.get("max_frames", 24)),
+            video_reward_keyframes=int(cfg["reward"].get("video_reward_keyframes", 6)),
+            hf_dataset_repo=hf_repo,
+        )
+        # Use map-style Python dataset to avoid PyArrow schema conflicts across mixed text/image/video prompts
+        train_ds = _ListDataset(prepared)
+
+        is_smoke = smoke_steps is not None
+        report_to, run_name = configure_wandb_env(
+            cfg,
+            run_name=f"tunevlm-{cfg['stage_name']}",
+            is_smoke=is_smoke,
+        )
+        max_steps = int(smoke_steps) if smoke_steps is not None else int(gcfg.get("max_steps", 300))
+        grpo_kwargs: dict[str, Any] = {
+            "output_dir": str(out_dir),
+            "run_name": run_name,
+            "max_steps": max_steps,
+            "per_device_train_batch_size": int(gcfg.get("per_device_train_batch_size", 1)),
+            "gradient_accumulation_steps": int(gcfg.get("gradient_accumulation_steps", 8)),
+            "num_generations": int(gcfg.get("num_generations", 6)),
+            "max_prompt_length": int(gcfg.get("max_prompt_length", 2560)),
+            "max_completion_length": int(gcfg.get("max_completion_length", 3072)),
+            "learning_rate": float(gcfg.get("learning_rate", 5.0e-6)),
+            "lr_scheduler_type": str(gcfg.get("lr_scheduler_type", "cosine")),
+            "beta": float(gcfg.get("beta", 0.04)),
+            "temperature": float(gcfg.get("temperature", 1.0)),
+            "top_p": float(gcfg.get("top_p", 0.95)),
+            "top_k": int(gcfg.get("top_k", 64)),
+            "bf16": bool(gcfg.get("bf16", True)),
+            "logging_steps": int(gcfg.get("logging_steps", 5)),
+            "save_steps": int(gcfg.get("save_steps", 50)),
+            "save_total_limit": int(gcfg.get("save_total_limit", 4)),
+            "remove_unused_columns": False,
+            "report_to": report_to,
+            "seed": int(gcfg.get("seed", 2026)),
         }
-    grpo_args = GRPOConfig(**grpo_kwargs)
+        import inspect
 
-    reward_fn = StrudelGRPORewardFunction(cfg)
-    # Fail fast if any required neural reward scorer (CLAP, Audiobox, EmbeddingGemma-2) cannot load
-    reward_fn.warmup()
-    if on_model_loaded is not None:
-        on_model_loaded()
+        grpo_sig = inspect.signature(GRPOConfig.__init__).parameters
+        warmup_val = float(gcfg.get("warmup_ratio", 0.05))
+        if "warmup_ratio" in grpo_sig:
+            grpo_kwargs["warmup_ratio"] = warmup_val
+        else:
+            grpo_kwargs["warmup_steps"] = warmup_val
+        if "chat_template_kwargs" in grpo_sig:
+            grpo_kwargs["chat_template_kwargs"] = {
+                "enable_thinking": bool(cfg["model"].get("enable_thinking", True))
+            }
+        if want_vllm and "use_vllm" in grpo_sig:
+            grpo_kwargs["use_vllm"] = True
+            if "vllm_mode" in grpo_sig:
+                grpo_kwargs["vllm_mode"] = vllm_mode
+            if vllm_mode == "server":
+                if "vllm_server_host" in grpo_sig:
+                    grpo_kwargs["vllm_server_host"] = vllm_host
+                if "vllm_server_port" in grpo_sig:
+                    grpo_kwargs["vllm_server_port"] = vllm_port
+            elif "vllm_gpu_memory_utilization" in grpo_sig:
+                grpo_kwargs["vllm_gpu_memory_utilization"] = 0.35
+        grpo_args = GRPOConfig(**grpo_kwargs)
 
-    callbacks = []
-    vol_cb = build_volume_commit_callback(on_checkpoint_save)
-    if vol_cb is not None:
-        callbacks.append(vol_cb)
+        reward_fn = StrudelGRPORewardFunction(cfg)
+        # Fail fast if any required neural reward scorer (CLAP, Audiobox, EmbeddingGemma-2) cannot load
+        reward_fn.warmup()
+        if on_model_loaded is not None:
+            on_model_loaded()
 
-    trainer = GRPOTrainer(
-        model=model,
-        processing_class=processor,
-        reward_funcs=[reward_fn],
-        args=grpo_args,
-        train_dataset=train_ds,
-        peft_config=peft_cfg,
-        callbacks=callbacks,
-    )
+        callbacks = []
+        vol_cb = build_volume_commit_callback(on_checkpoint_save)
+        if vol_cb is not None:
+            callbacks.append(vol_cb)
 
-    existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
-    resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
-    train_result = trainer.train(resume_from_checkpoint=resume_from_ckpt)
+        trainer = GRPOTrainer(
+            model=model,
+            processing_class=processor,
+            reward_funcs=[reward_fn],
+            args=grpo_args,
+            train_dataset=train_ds,
+            peft_config=peft_cfg,
+            callbacks=callbacks,
+        )
+
+        existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
+        resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
+        train_result = trainer.train(resume_from_checkpoint=resume_from_ckpt)
+    finally:
+        if vllm_proc is not None and vllm_proc.poll() is None:
+            print("[grpo-vllm] Terminating vLLM rollout server...", flush=True)
+            vllm_proc.terminate()
+            try:
+                vllm_proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                vllm_proc.kill()
 
     final_adapter = out_dir / "final_adapter"
     final_adapter.mkdir(parents=True, exist_ok=True)

@@ -10,6 +10,7 @@ from typing import Any
 
 from tunevlm.train.formatting import (
     Gemma4MultimodalCollator,
+    estimate_row_token_length,
     example_to_gemma4_messages,
     load_packed_jsonl,
 )
@@ -30,6 +31,55 @@ def _resolve_checkpoint_path(cfg: dict[str, Any], subdir_or_path: str | None) ->
     return Path(cfg["paths"]["checkpoints_dir"]) / subdir_or_path
 
 
+def _resolve_attn_implementation(requested: str | None) -> str:
+    """Resolve `auto` -> kernels-community/flash-attn2 -> flash_attention_2 -> sdpa safely."""
+    req = (requested or "auto").strip()
+    if req != "auto":
+        return req
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return "sdpa"
+        # Check for native flash_attn first (fastest zero-overhead path)
+        try:
+            import flash_attn  # noqa: F401
+
+            return "flash_attention_2"
+        except Exception:
+            pass
+        # Otherwise prefer HuggingFace `kernels` prebuilt Hopper/Ampere FA2 kernel
+        try:
+            import kernels  # noqa: F401
+
+            return "kernels-community/flash-attn2"
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return "sdpa"
+
+
+def _maybe_patch_liger_gemma4() -> bool:
+    """Apply Liger Triton kernels (RMSNorm, GeGLU, RoPE) if supported by installed liger-kernel."""
+    try:
+        import liger_kernel.transformers as lkt
+
+        for fn_name in ("apply_liger_kernel_to_gemma4", "apply_liger_kernel_to_gemma4_text"):
+            fn = getattr(lkt, fn_name, None)
+            if callable(fn):
+                # Keep cross_entropy=False here because `_TuneVLMTrainer` applies exact softcapped FLCE directly
+                try:
+                    fn(fused_linear_cross_entropy=False, cross_entropy=False)
+                except TypeError:
+                    fn()
+                print(f"[liger] Applied {fn_name}()", flush=True)
+                return True
+    except Exception as exc:
+        print(f"[liger] Optional model patch skipped ({exc}); fused linear CE still active in Trainer.", flush=True)
+    return False
+
+
 def _load_gemma4_model_and_processor(
     cfg: dict[str, Any],
     *,
@@ -46,6 +96,9 @@ def _load_gemma4_model_and_processor(
     model_id = model_path_override or mcfg["base_model_id"]
     token = os.environ.get("HF_TOKEN")
 
+    if for_training and bool(mcfg.get("use_liger_kernel", True)):
+        _maybe_patch_liger_gemma4()
+
     processor = AutoProcessor.from_pretrained(model_id, token=token)
     if hasattr(processor, "video_processor") and processor.video_processor is not None:
         vcfg = cfg.get("video", {})
@@ -58,14 +111,13 @@ def _load_gemma4_model_and_processor(
     dtype_name = str(mcfg.get("dtype", "bfloat16"))
     torch_dtype = torch.bfloat16 if dtype_name == "bfloat16" else torch.float16
 
+    attn_impl = _resolve_attn_implementation(mcfg.get("attn_implementation"))
     load_kwargs: dict[str, Any] = {
         "dtype": torch_dtype,
         "device_map": "auto",
         "token": token,
+        "attn_implementation": attn_impl,
     }
-    attn_impl = mcfg.get("attn_implementation")
-    if attn_impl:
-        load_kwargs["attn_implementation"] = attn_impl
 
     if bool(mcfg.get("load_in_4bit", False)):
         load_kwargs["quantization_config"] = BitsAndBytesConfig(
@@ -75,7 +127,19 @@ def _load_gemma4_model_and_processor(
             bnb_4bit_use_double_quant=True,
         )
 
-    model = AutoModelForMultimodalLM.from_pretrained(model_id, **load_kwargs)
+    try:
+        model = AutoModelForMultimodalLM.from_pretrained(model_id, **load_kwargs)
+        print(f"[model] Loaded {model_id} with attn_implementation={attn_impl}", flush=True)
+    except Exception as exc:
+        if attn_impl != "sdpa":
+            print(
+                f"[model] attn_implementation={attn_impl!r} unavailable ({exc}); falling back to 'sdpa'.",
+                flush=True,
+            )
+            load_kwargs["attn_implementation"] = "sdpa"
+            model = AutoModelForMultimodalLM.from_pretrained(model_id, **load_kwargs)
+        else:
+            raise
     if for_training:
         model.config.use_cache = False
         if bool(mcfg.get("load_in_4bit", False)):
@@ -287,12 +351,19 @@ def run_sft_stage(
         "save_strategy": str(tcfg.get("save_strategy", "steps")),
         "save_steps": int(tcfg.get("save_steps", 100)),
         "save_total_limit": int(tcfg.get("save_total_limit", 3)),
-        "dataloader_num_workers": int(tcfg.get("dataloader_num_workers", 2)),
+        "dataloader_num_workers": int(tcfg.get("dataloader_num_workers", 4)),
+        "dataloader_pin_memory": bool(tcfg.get("dataloader_pin_memory", True)),
         "remove_unused_columns": False,  # Mandatory for multimodal collators!
         "report_to": report_to,
         "seed": int(tcfg.get("seed", 2026)),
     }
     ta_sig = inspect.signature(TrainingArguments.__init__).parameters
+    num_workers = int(tcfg.get("dataloader_num_workers", 4))
+    if num_workers > 0:
+        if "dataloader_persistent_workers" in ta_sig:
+            ta_kwargs["dataloader_persistent_workers"] = bool(tcfg.get("dataloader_persistent_workers", True))
+        if "dataloader_prefetch_factor" in ta_sig and tcfg.get("dataloader_prefetch_factor") is not None:
+            ta_kwargs["dataloader_prefetch_factor"] = int(tcfg["dataloader_prefetch_factor"])
     warmup_val = float(tcfg.get("warmup_ratio", 0.05))
     if "warmup_ratio" in ta_sig:
         ta_kwargs["warmup_ratio"] = warmup_val
@@ -300,12 +371,86 @@ def run_sft_stage(
         ta_kwargs["warmup_steps"] = warmup_val
     train_args = TrainingArguments(**ta_kwargs)
 
+    # Precompute sequence lengths for length-grouped multimodal batching
+    want_group_by_len = bool(tcfg.get("group_by_length", True))
+    max_vid_frames = int(vcfg.get("max_frames", 24))
+    precomputed_lengths = (
+        [estimate_row_token_length(r, max_video_frames=max_vid_frames) for r in rows]
+        if want_group_by_len
+        else None
+    )
+
+    # Setup Liger Fused Linear Cross-Entropy (never materializes 262k-vocab fp32 logits!)
+    want_liger_flce = bool(cfg["model"].get("use_liger_kernel", True))
+    liger_flce_mean = None
+    liger_flce_sum = None
+    if want_liger_flce:
+        try:
+            from liger_kernel.transformers import LigerFusedLinearCrossEntropyLoss
+
+            softcap = getattr(model.config.get_text_config(), "final_logit_softcapping", None)
+            liger_flce_mean = LigerFusedLinearCrossEntropyLoss(
+                ignore_index=-100,
+                softcap=softcap,
+                reduction="mean",
+            )
+            liger_flce_sum = LigerFusedLinearCrossEntropyLoss(
+                ignore_index=-100,
+                softcap=softcap,
+                reduction="sum",
+            )
+            print(f"[liger] Enabled LigerFusedLinearCrossEntropyLoss (softcap={softcap})", flush=True)
+        except Exception as exc:
+            print(f"[liger] LigerFusedLinearCrossEntropyLoss unavailable ({exc}); using standard CE.", flush=True)
+
+    class _TuneVLMTrainer(Trainer):
+        def _get_train_sampler(self, train_dataset=None):
+            if precomputed_lengths is not None:
+                from transformers.trainer_pt_utils import LengthGroupedSampler
+
+                return LengthGroupedSampler(
+                    self.args.train_batch_size * self.args.gradient_accumulation_steps,
+                    dataset=train_dataset or self.train_dataset,
+                    lengths=precomputed_lengths,
+                )
+            return super()._get_train_sampler(train_dataset)
+
+        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+            if liger_flce_mean is None or return_outputs or "labels" not in inputs:
+                return super().compute_loss(
+                    model,
+                    inputs,
+                    return_outputs=return_outputs,
+                    num_items_in_batch=num_items_in_batch,
+                )
+            # Unwrap PeftModel -> base Gemma4UnifiedForConditionalGeneration (LoRA hooks remain active on .model!)
+            base = model.get_base_model() if hasattr(model, "get_base_model") else model
+            if not (hasattr(base, "model") and hasattr(base, "lm_head")):
+                return super().compute_loss(
+                    model,
+                    inputs,
+                    return_outputs=return_outputs,
+                    num_items_in_batch=num_items_in_batch,
+                )
+            labels = inputs["labels"]
+            fwd_inputs = {k: v for k, v in inputs.items() if k != "labels"}
+            outputs = base.model(**fwd_inputs)
+            hidden = outputs.last_hidden_state
+            shift_hidden = hidden[..., :-1, :].contiguous().view(-1, hidden.size(-1))
+            shift_labels = labels[..., 1:].contiguous().view(-1)
+            weight = base.lm_head.weight
+            if num_items_in_batch is not None:
+                loss = liger_flce_sum(weight, shift_hidden, shift_labels) / num_items_in_batch
+            else:
+                loss = liger_flce_mean(weight, shift_hidden, shift_labels)
+            return loss
+
     callbacks = []
     vol_cb = build_volume_commit_callback(on_checkpoint_save)
     if vol_cb is not None:
         callbacks.append(vol_cb)
 
-    trainer = Trainer(
+    trainer = _TuneVLMTrainer(
         model=model,
         args=train_args,
         train_dataset=_ListDataset(rows),
