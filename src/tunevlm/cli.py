@@ -678,7 +678,7 @@ def _cmd_eval_musicprefs(args: argparse.Namespace) -> None:
 
 def _cmd_eval_sync(args: argparse.Namespace) -> None:
     _load_dotenv()
-    from tunevlm.eval.sync import sync_eval_media_to_local, sync_eval_run_from_modal
+    from tunevlm.eval.sync import render_eval_run_audio, sync_eval_media_to_local, sync_eval_run_from_modal
 
     local_root = Path(args.data_root or "datasets/v2")
     out: dict = {}
@@ -689,12 +689,22 @@ def _cmd_eval_sync(args: argparse.Namespace) -> None:
             include_mp4=not args.no_mp4,
             workers=args.workers,
         )
-    if args.run_name or args.all or not args.media:
-        out["eval_runs_sync"] = sync_eval_run_from_modal(
+    if args.run_name or args.all or (not args.media and not args.render_audio):
+        if not args.render_only:
+            out["eval_runs_sync"] = sync_eval_run_from_modal(
+                local_root,
+                run_name=args.run_name,
+                modal_volume=args.modal_volume,
+                sync_all=args.all or not args.run_name,
+            )
+    if args.render_audio or args.render_only:
+        if not args.run_name:
+            raise SystemExit("--render-audio / --render-only requires --run-name <run_name>")
+        out["audio_render"] = render_eval_run_audio(
             local_root,
             run_name=args.run_name,
-            modal_volume=args.modal_volume,
-            sync_all=args.all or not args.run_name,
+            fmt=args.audio_format,
+            workers=args.render_workers,
         )
     console.print_json(json.dumps(out, indent=2))
 
@@ -1002,6 +1012,10 @@ def build_parser() -> argparse.ArgumentParser:
     esync.add_argument("--media", action="store_true", help="Also download all frozen eval images/frames/audio/mp4")
     esync.add_argument("--no-mp4", action="store_true", help="Skip .mp4 files when syncing media")
     esync.add_argument("--workers", type=int, default=20)
+    esync.add_argument("--render-audio", action="store_true", help="Also locally render compiled predictions to MP3/WAV")
+    esync.add_argument("--render-only", action="store_true", help="Skip Modal download and only render local predictions")
+    esync.add_argument("--audio-format", choices=["mp3", "wav"], default="mp3")
+    esync.add_argument("--render-workers", type=int, default=6)
     esync.add_argument("--data-root", type=Path, default=None)
     esync.add_argument("--modal-volume", default="tunelm-v2-data")
     esync.set_defaults(func=_cmd_eval_sync)

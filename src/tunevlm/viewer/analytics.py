@@ -76,9 +76,20 @@ def _extract_eval_prompt_and_gold(
     return str(msgs[0].get("content") or ""), "", gold_code, gold_thinking
 
 
+def _find_eval_rendered_audio(data_root: Path, run_name: str, ex_id: str) -> str | None:
+    """Locate a locally rendered eval audio file (MP3 preferred, WAV fallback) relative to data_root."""
+    for folder in ("rendered_audio", "rendered_wavs"):
+        for ext in (".mp3", ".wav"):
+            rel = f"eval_results/{run_name}/{folder}/{ex_id}{ext}"
+            if (data_root / rel).is_file():
+                return rel
+    return None
+
+
 def _build_eval_attempts(
     pred: dict[str, Any],
     *,
+    data_root: Path,
     run_name: str,
     modality: str,
     user_prompt: str,
@@ -96,6 +107,7 @@ def _build_eval_attempts(
             f"render_valid={pred.get('render_valid')} | "
             f"audio_healthy={pred.get('audio_healthy')}"
         )
+    rendered_rel = _find_eval_rendered_audio(data_root, run_name, str(pred["example_id"]))
     attempts: list[dict[str, Any]] = [
         {
             "round_idx": 0,
@@ -110,7 +122,7 @@ def _build_eval_attempts(
             },
             "diagnostics": "\n".join(diag_parts),
             "prompts": [{"style": str(pred.get("prompt_style") or modality), "text": user_prompt}],
-            "rendered_wav_path": None,
+            "rendered_wav_path": rendered_rel,
         }
     ]
     if gold_code:
@@ -134,6 +146,7 @@ def _build_eval_attempts(
 def _build_eval_record(
     pred: dict[str, Any],
     *,
+    data_root: Path,
     run_name: str,
     row: dict[str, Any],
     ref: dict[str, Any],
@@ -188,6 +201,7 @@ def _build_eval_record(
         "best_composite_score": float(comp) if comp is not None else None,
         "attempt_history": _build_eval_attempts(
             pred,
+            data_root=data_root,
             run_name=run_name,
             modality=modality,
             user_prompt=user_prompt,
@@ -214,6 +228,7 @@ def _load_eval_run_records(data_root: Path, run_name: str) -> list[dict[str, Any
     out = [
         _build_eval_record(
             pred,
+            data_root=data_root,
             run_name=run_name,
             row=rows_by_id.get(str(pred["example_id"]), {}),
             ref=refs_by_id.get(str(pred["example_id"]), {}),

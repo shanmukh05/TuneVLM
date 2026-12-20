@@ -196,3 +196,120 @@ def sync_eval_run_from_modal(
         "available_local_runs": runs,
         "stderr": res.stderr.strip() if not ok else "",
     }
+
+
+def _transcode_wav_to_mp3(wav_path: Path, mp3_path: Path, *, bitrate: str = "192k") -> bool:
+    tmp_mp3 = mp3_path.with_name(f".{mp3_path.name}.part.mp3")
+    res = subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav_path), "-codec:a", "libmp3lame", "-b:a", bitrate, str(tmp_mp3)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode == 0 and tmp_mp3.is_file() and tmp_mp3.stat().st_size > 0:
+        tmp_mp3.replace(mp3_path)
+        return True
+    tmp_mp3.unlink(missing_ok=True)
+    return False
+
+
+def _load_eval_duration_map(data_root: Path) -> dict[str, float]:
+    eval_jsonl = data_root / "packed" / "eval_frozen.jsonl"
+    if not eval_jsonl.is_file():
+        return {}
+    out: dict[str, float] = {}
+    for line in eval_jsonl.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row.get("example_id"):
+            out[str(row["example_id"])] = float(row.get("duration_sec") or 24.0)
+    return out
+
+
+def render_eval_run_audio(
+    data_root: Path,
+    *,
+    run_name: str,
+    fmt: str = "mp3",
+    bitrate: str = "192k",
+    workers: int = 6,
+    timeout_sec: float = 150.0,
+    asset_cache: Path | None = None,
+) -> dict[str, Any]:
+    """Locally render all compiled Strudel predictions for an eval run into compact MP3 (or WAV) for QA Studio."""
+    import tempfile
+
+    from tunevlm.strudel.renderer import render_strudel_wav
+
+    root = Path(data_root).resolve()
+    eval_dir = root / "eval_results" / run_name
+    preds_path = eval_dir / "predictions.jsonl"
+    if not preds_path.is_file():
+        raise FileNotFoundError(f"Missing predictions.jsonl for eval run: {preds_path}")
+
+    out_dir = eval_dir / "rendered_audio"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = (asset_cache or Path(".cache/strudel-assets")).resolve()
+    dur_map = _load_eval_duration_map(root)
+
+    preds = [json.loads(line) for line in preds_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    compiled = [p for p in preds if p.get("compile_valid") and (p.get("strudel_code") or "").strip()]
+    ext = ".mp3" if fmt == "mp3" else ".wav"
+    pending = [p for p in compiled if not (out_dir / f"{p['example_id']}{ext}").is_file()]
+    skipped = len(compiled) - len(pending)
+
+    print(
+        f"[eval-render] {run_name}: {len(pending)} pending / {len(compiled)} compiled "
+        f"(cached={skipped}, fmt={fmt}, workers={workers}) -> {out_dir}",
+        flush=True,
+    )
+
+    rendered = 0
+    failed: list[str] = []
+
+    def _render_one(pred: dict[str, Any]) -> tuple[str, bool]:
+        ex_id = str(pred["example_id"])
+        target = out_dir / f"{ex_id}{ext}"
+        dur = min(35.0, max(16.0, dur_map.get(ex_id, 24.0)))
+        if fmt == "wav":
+            res = render_strudel_wav(str(pred["strudel_code"]), target, cache_dir, seconds=dur, timeout_sec=timeout_sec)
+            ok = bool(res.valid and target.is_file())
+            if not ok:
+                target.unlink(missing_ok=True)
+            return ex_id, ok
+
+        with tempfile.TemporaryDirectory(prefix="tunevlm-mp3-") as tmpdir:
+            tmp_wav = Path(tmpdir) / f"{ex_id}.wav"
+            res = render_strudel_wav(str(pred["strudel_code"]), tmp_wav, cache_dir, seconds=dur, timeout_sec=timeout_sec)
+            if not (res.valid and tmp_wav.is_file()):
+                return ex_id, False
+            return ex_id, _transcode_wav_to_mp3(tmp_wav, target, bitrate=bitrate)
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futs = [pool.submit(_render_one, p) for p in pending]
+        for idx, fut in enumerate(as_completed(futs), 1):
+            ex_id, ok = fut.result()
+            if ok:
+                rendered += 1
+            else:
+                failed.append(ex_id)
+            if idx % 20 == 0 or idx == len(pending):
+                print(
+                    f"[eval-render] {run_name}: {idx}/{len(pending)} done (ok={rendered}, failed={len(failed)})",
+                    flush=True,
+                )
+
+    total_bytes = sum(p.stat().st_size for p in out_dir.glob(f"*{ext}"))
+    return {
+        "run_name": run_name,
+        "format": fmt,
+        "out_dir": str(out_dir),
+        "compiled_total": len(compiled),
+        "already_rendered": skipped,
+        "newly_rendered": rendered,
+        "total_audio_files": skipped + rendered,
+        "failed_count": len(failed),
+        "failed_ids": failed[:15],
+        "total_mb": round(total_bytes / (1024 * 1024), 2),
+    }
