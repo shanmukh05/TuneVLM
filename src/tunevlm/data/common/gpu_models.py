@@ -776,6 +776,18 @@ class NeuralAudioScorer:
         self._mert: Any = None
         self._mert_proc: Any = None
         self._audiobox: Any = None
+        self._warned_scorers: set[str] = set()
+
+    def _warn_once(self, scorer_name: str, exc: Exception) -> None:
+        if scorer_name not in self._warned_scorers:
+            self._warned_scorers.add(scorer_name)
+            import sys
+
+            print(
+                f"[neural-scorer] WARNING: {scorer_name} scoring failed ({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+                flush=True,
+            )
 
     def _load_clap(self) -> None:
         if self._clap is None and self.enable_clap:
@@ -833,8 +845,8 @@ class NeuralAudioScorer:
                         / max(np.linalg.norm(rend_e) * np.linalg.norm(txt_e), 1e-8)
                     )
                     metrics.clap_text_sim = round(cos_t, 4)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._warn_once("clap", exc)
 
         if self.enable_mert and ref_audio_path and ref_audio_path.is_file():
             try:
@@ -853,16 +865,20 @@ class NeuralAudioScorer:
                     / max(np.linalg.norm(vecs[0]) * np.linalg.norm(vecs[1]), 1e-8)
                 )
                 metrics.mert_audio_sim = round(cos_m, 4)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._warn_once("mert", exc)
 
         if self.enable_audiobox:
             try:
+                import soundfile as sf
+
                 self._load_audiobox()
-                scores = self._audiobox.forward([{"path": str(rendered_wav_path)}])[0]
+                arr, sr = sf.read(str(rendered_wav_path), dtype="float32", always_2d=True)
+                wav_tensor = torch.from_numpy(arr.T.copy())
+                scores = self._audiobox.forward([{"path": wav_tensor, "sample_rate": int(sr)}])[0]
                 metrics.audiobox_pq = round(float(scores.get("PQ", 0.0)), 4)
                 metrics.audiobox_ce = round(float(scores.get("CE", 0.0)), 4)
                 metrics.audiobox_pc = round(float(scores.get("PC", 0.0)), 4)
                 metrics.audiobox_cu = round(float(scores.get("CU", 0.0)), 4)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._warn_once("audiobox", exc)

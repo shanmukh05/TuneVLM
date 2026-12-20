@@ -184,14 +184,17 @@ def score_and_finalize_frozen_eval(
                         "silence_ratio": r_res.silence_ratio,
                     },
                 )
+                has_ref = bool(ref_audio and ref_audio.is_file())
                 dsp = score_and_gate_metrics(
                     dsp,
                     ver_cfg,
                     audio_cfg,
-                    has_reference_audio=bool(ref_audio and ref_audio.is_file()),
+                    has_reference_audio=has_ref,
                     has_scene_cuts=bool(cuts),
                 )
                 metrics_dict = dsp.model_dump()
+                if not has_ref:
+                    metrics_dict["composite_score"] = None
             except Exception as exc:
                 metrics_dict["diff_error"] = str(exc)
 

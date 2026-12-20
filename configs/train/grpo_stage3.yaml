@@ -36,7 +36,7 @@ grpo:
 
 reward:
   render_workers: 6                    # Parallel Node Superdough WAV workers
-  render_timeout_sec: 45.0
+  render_timeout_sec: 75.0             # Headroom for dense 20s scripts under parallel CPU workers
   render_duration_sec: 20.0            # Fast 20s render covers intro + groove + >=1 scene cut during RL
   min_rms_dbfs: -38.0
   max_peak_dbfs: -0.05

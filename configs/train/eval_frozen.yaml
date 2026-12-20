@@ -12,7 +12,7 @@ eval:
   top_k: 64
   do_sample: true
   render_workers: 6
-  render_timeout_sec: 90.0
+  render_timeout_sec: 150.0            # Headroom for dense polyphonic scripts under 6-worker CPU contention
   use_neural_scorers: true
   keep_rendered_wavs: false            # Set true to archive generated WAVs for listening QA
   modalities: ["text", "edit", "image", "video"]
