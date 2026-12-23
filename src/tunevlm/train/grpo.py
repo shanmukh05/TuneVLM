@@ -27,6 +27,39 @@ from tunevlm.train.tracking import (
 )
 
 
+def _build_grpo_video_prompt_messages(
+    r: dict[str, Any],
+    *,
+    data_root: Path,
+    system_prompt: str,
+    video_prompt_keyframes: int,
+    hf_dataset_repo: str | None,
+) -> list[dict[str, Any]]:
+    """Build multi-image keyframe messages for `rl_video` compatible with TRL 1.20 vLLM server."""
+    from PIL import Image
+
+    from tunevlm.train.formatting import _MEDIA_TAG_PREFIX_RE, resolve_media_path
+
+    frames = [str(p) for p in (r.get("video_frames") or []) if p]
+    idxs = _subsample_indices(len(frames), max(1, video_prompt_keyframes)) if frames else []
+    content: list[dict[str, Any]] = []
+    for i in idxs:
+        fp = resolve_media_path(frames[i], data_root=data_root, hf_dataset_repo=hf_dataset_repo)
+        if fp is not None and fp.is_file():
+            with Image.open(fp) as im:
+                content.append({"type": "image", "image": im.convert("RGB")})
+    raw_user = str((r.get("messages") or [{}])[0].get("content") or "")
+    clean_user = _MEDIA_TAG_PREFIX_RE.sub("", raw_user).strip()
+    dur = float(r.get("duration_sec") or 20.0)
+    prefix = f"[Silent video clip ({dur:.0f}s) shown as {len(content)} evenly-spaced keyframes from start to end.]\n"
+    content.append({"type": "text", "text": prefix + clean_user})
+    msgs: list[dict[str, Any]] = []
+    if system_prompt.strip():
+        msgs.append({"role": "system", "content": system_prompt.strip()})
+    msgs.append({"role": "user", "content": content})
+    return msgs
+
+
 def _prepare_single_grpo_row(
     r: dict[str, Any],
     *,
@@ -34,21 +67,31 @@ def _prepare_single_grpo_row(
     system_prompt: str,
     prefer_mp4: bool,
     max_video_frames: int,
+    video_prompt_keyframes: int,
     video_reward_keyframes: int,
     hf_dataset_repo: str | None,
 ) -> dict[str, Any]:
     """Build one TRL GRPOTrainer row carrying Gemma 4 multimodal `prompt` messages + reward metadata."""
-    msgs = example_to_gemma4_messages(
-        r,
-        data_root=data_root,
-        system_prompt=system_prompt,
-        prefer_mp4=prefer_mp4,
-        max_video_frames=max_video_frames,
-        include_target_assistant=False,
-        hf_dataset_repo=hf_dataset_repo,
-    )
     pstyle = str(r.get("prompt_style") or "rl_text")
     rl_mod = pstyle.replace("rl_", "", 1) if pstyle.startswith("rl_") else "text"
+    if rl_mod == "video" and r.get("video_frames"):
+        msgs = _build_grpo_video_prompt_messages(
+            r,
+            data_root=data_root,
+            system_prompt=system_prompt,
+            video_prompt_keyframes=video_prompt_keyframes,
+            hf_dataset_repo=hf_dataset_repo,
+        )
+    else:
+        msgs = example_to_gemma4_messages(
+            r,
+            data_root=data_root,
+            system_prompt=system_prompt,
+            prefer_mp4=prefer_mp4,
+            max_video_frames=max_video_frames,
+            include_target_assistant=False,
+            hf_dataset_repo=hf_dataset_repo,
+        )
     user_txt = str((r.get("messages") or [{}])[0].get("content") or "")
     visual_rels: list[str] = []
     if r.get("images"):
@@ -77,6 +120,7 @@ def _prepare_grpo_rows(
     system_prompt: str,
     prefer_mp4: bool,
     max_video_frames: int,
+    video_prompt_keyframes: int,
     video_reward_keyframes: int,
     hf_dataset_repo: str | None,
 ) -> list[dict[str, Any]]:
@@ -88,6 +132,7 @@ def _prepare_grpo_rows(
             system_prompt=system_prompt,
             prefer_mp4=prefer_mp4,
             max_video_frames=max_video_frames,
+            video_prompt_keyframes=video_prompt_keyframes,
             video_reward_keyframes=video_reward_keyframes,
             hf_dataset_repo=hf_dataset_repo,
         )
@@ -95,41 +140,50 @@ def _prepare_grpo_rows(
     ]
 
 
-class _LazyGRPODataset:
-    """Map-style dataset that loads PIL images/video frames lazily per item (0s startup, low RAM)."""
+def _build_lazy_grpo_dataset(
+    rows: list[dict[str, Any]],
+    *,
+    data_root: Path,
+    system_prompt: str,
+    prefer_mp4: bool,
+    max_video_frames: int,
+    video_prompt_keyframes: int,
+    video_reward_keyframes: int,
+    hf_dataset_repo: str | None,
+) -> Any:
+    """Build a genuine HF `datasets.Dataset` with lazy on-the-fly image/keyframe loading (0s startup)."""
+    from datasets import Dataset
 
-    def __init__(
-        self,
-        rows: list[dict[str, Any]],
-        *,
-        data_root: Path,
-        system_prompt: str,
-        prefer_mp4: bool,
-        max_video_frames: int,
-        video_reward_keyframes: int,
-        hf_dataset_repo: str | None,
-    ) -> None:
-        self.rows = rows
-        self.data_root = data_root
-        self.system_prompt = system_prompt
-        self.prefer_mp4 = prefer_mp4
-        self.max_video_frames = max_video_frames
-        self.video_reward_keyframes = video_reward_keyframes
-        self.hf_dataset_repo = hf_dataset_repo
+    ds = Dataset.from_dict({"row_idx": list(range(len(rows)))})
 
-    def __len__(self) -> int:
-        return len(self.rows)
+    def _transform(batch: dict[str, list[Any]]) -> dict[str, list[Any]]:
+        prepared = [
+            _prepare_single_grpo_row(
+                rows[int(i)],
+                data_root=data_root,
+                system_prompt=system_prompt,
+                prefer_mp4=prefer_mp4,
+                max_video_frames=max_video_frames,
+                video_prompt_keyframes=video_prompt_keyframes,
+                video_reward_keyframes=video_reward_keyframes,
+                hf_dataset_repo=hf_dataset_repo,
+            )
+            for i in batch["row_idx"]
+        ]
+        keys = list(prepared[0].keys())
+        return {k: [item[k] for item in prepared] for k in keys}
 
-    def __getitem__(self, idx: int) -> dict[str, Any]:
-        return _prepare_single_grpo_row(
-            self.rows[idx],
-            data_root=self.data_root,
-            system_prompt=self.system_prompt,
-            prefer_mp4=self.prefer_mp4,
-            max_video_frames=self.max_video_frames,
-            video_reward_keyframes=self.video_reward_keyframes,
-            hf_dataset_repo=self.hf_dataset_repo,
-        )
+    return ds.with_transform(_transform)
+
+
+def _select_smoke_multimodal_rows(raw_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure a 3-step smoke run exercises all 3 RL modalities (text, image, video)."""
+    picked: list[dict[str, Any]] = []
+    for pstyle in ("rl_text", "rl_image", "rl_video"):
+        match = next((r for r in raw_rows if r.get("prompt_style") == pstyle), None)
+        if match is not None:
+            picked.append(match)
+    return picked or raw_rows[:3]
 
 
 def _start_local_vllm_server(
@@ -140,6 +194,7 @@ def _start_local_vllm_server(
     gpu_id: int = 0,
     gpu_memory_utilization: float = 0.85,
     max_model_len: int = 6144,
+    max_images_per_prompt: int = 8,
     startup_timeout_sec: int = 360,
 ) -> subprocess.Popen[Any]:
     """Launch `trl vllm-serve` pinned to a dedicated GPU and wait for /health/ to return 200."""
@@ -161,8 +216,8 @@ def _start_local_vllm_server(
         "--max-model-len",
         str(max_model_len),
         "--trust-remote-code",
-        "--mm-processor-kwargs",
-        '{"do_sample_frames": false}',
+        "--limit-mm-per-prompt",
+        json.dumps({"image": max(1, int(max_images_per_prompt))}),
     ]
     print(f"[grpo-vllm] Launching server on GPU {gpu_id}: {' '.join(cmd)}", flush=True)
     proc = subprocess.Popen(cmd, env=env)
@@ -217,6 +272,7 @@ def _setup_grpo_vllm(
         gpu_id=0,
         gpu_memory_utilization=float(gcfg.get("vllm_gpu_memory_utilization", 0.85)),
         max_model_len=int(gcfg.get("vllm_max_model_len", 6144)),
+        max_images_per_prompt=int(gcfg.get("video_prompt_keyframes", 8)),
     )
     torch.cuda.set_device(1)
     return True, "server", vllm_host, vllm_port, proc, {"": "cuda:1"}
@@ -364,8 +420,9 @@ def run_grpo_stage(
             raw_rows[:6],
             data_root=data_root,
             system_prompt=cfg.get("system_prompt", ""),
-            prefer_mp4=bool(vcfg.get("prefer_mp4", True)),
+            prefer_mp4=bool(vcfg.get("prefer_mp4", False)),
             max_video_frames=int(vcfg.get("max_frames", 24)),
+            video_prompt_keyframes=int(gcfg.get("video_prompt_keyframes", 8)),
             video_reward_keyframes=int(cfg["reward"].get("video_reward_keyframes", 6)),
             hf_dataset_repo=hf_repo,
         )
@@ -418,16 +475,18 @@ def run_grpo_stage(
             target_modules=list(lcfg["target_modules"]),
             task_type="CAUSAL_LM",
         )
-        train_ds = _LazyGRPODataset(
-            raw_rows,
+        is_smoke = smoke_steps is not None
+        active_rows = _select_smoke_multimodal_rows(raw_rows) if is_smoke else raw_rows
+        train_ds = _build_lazy_grpo_dataset(
+            active_rows,
             data_root=data_root,
             system_prompt=cfg.get("system_prompt", ""),
             prefer_mp4=bool(vcfg.get("prefer_mp4", False)),
             max_video_frames=int(vcfg.get("max_frames", 24)),
+            video_prompt_keyframes=int(gcfg.get("video_prompt_keyframes", 8)),
             video_reward_keyframes=int(cfg["reward"].get("video_reward_keyframes", 6)),
             hf_dataset_repo=hf_repo,
         )
-        is_smoke = smoke_steps is not None
         report_to, run_name = configure_wandb_env(
             cfg, run_name=f"tunevlm-{cfg['stage_name']}", is_smoke=is_smoke
         )
