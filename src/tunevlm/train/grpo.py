@@ -393,6 +393,24 @@ def _build_grpo_config(
     return GRPOConfig(**grpo_kwargs)
 
 
+def _patch_vllm_lora_only_weight_sync(trainer: Any, target_modules: list[str]) -> None:
+    """Restrict vLLM weight sync to LoRA-adapted projections (skips frozen HF-only params like embed_vision.pos_embedding)."""
+    vg = getattr(trainer, "vllm_generation", None)
+    if vg is None or not hasattr(vg, "_iter_named_params"):
+        return
+    orig_iter = vg._iter_named_params
+    needles = tuple(f".{m}." for m in target_modules)
+
+    def _filtered_iter():
+        for name, param in orig_iter():
+            if any(tok in name for tok in needles):
+                yield name, param
+
+    vg._iter_named_params = _filtered_iter
+    vg._weight_metadata = None
+    print(f"[grpo-vllm] Patched vLLM weight sync to LoRA-adapted projections only ({len(needles)} module types).", flush=True)
+
+
 def run_grpo_stage(
     cfg: dict[str, Any],
     *,
@@ -538,6 +556,7 @@ def run_grpo_stage(
             peft_config=peft_cfg,
             callbacks=callbacks,
         )
+        _patch_vllm_lora_only_weight_sync(trainer, list(lcfg["target_modules"]))
         existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
         resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
         print(f"[grpo] Starting GRPOTrainer.train (max_steps={grpo_args.max_steps})...", flush=True)
