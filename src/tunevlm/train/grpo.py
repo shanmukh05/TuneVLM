@@ -393,22 +393,53 @@ def _build_grpo_config(
     return GRPOConfig(**grpo_kwargs)
 
 
-def _patch_vllm_lora_only_weight_sync(trainer: Any, target_modules: list[str]) -> None:
-    """Restrict vLLM weight sync to LoRA-adapted projections (skips frozen HF-only params like embed_vision.pos_embedding)."""
+def _patch_vllm_gemma4_weight_sync(trainer: Any, merged_model_path: Path) -> None:
+    """Align HF Gemma 4 parameter names with the exact safetensors keys vLLM loaded at cold start."""
     vg = getattr(trainer, "vllm_generation", None)
     if vg is None or not hasattr(vg, "_iter_named_params"):
         return
+    from safetensors import safe_open
+
+    sf_keys: set[str] = set()
+    for sf in sorted(merged_model_path.glob("*.safetensors")):
+        with safe_open(str(sf), framework="pt") as f:
+            sf_keys.update(f.keys())
+    if not sf_keys:
+        return
+
     orig_iter = vg._iter_named_params
-    needles = tuple(f".{m}." for m in target_modules)
+    logged_once = {"done": False}
 
-    def _filtered_iter():
+    def _aligned_iter():
+        remapped: list[str] = []
+        skipped: list[str] = []
+        sent = 0
         for name, param in orig_iter():
-            if any(tok in name for tok in needles):
-                yield name, param
+            out_name = name
+            if out_name not in sf_keys:
+                cand = out_name.replace("embed_vision.", "vision_embedder.")
+                if cand in sf_keys:
+                    remapped.append(f"{out_name} -> {cand}")
+                    out_name = cand
+                else:
+                    skipped.append(out_name)
+                    continue
+            sent += 1
+            yield out_name, param
+        if not logged_once["done"]:
+            logged_once["done"] = True
+            print(
+                f"[grpo-vllm] Syncing {sent}/{len(sf_keys)} cold-start params "
+                f"(remapped={len(remapped)}, skipped={len(skipped)}).",
+                flush=True,
+            )
+            if remapped:
+                print(f"[grpo-vllm] Remapped: {remapped[:5]}", flush=True)
+            if skipped:
+                print(f"[grpo-vllm] Skipped HF-only params: {skipped[:8]}", flush=True)
 
-    vg._iter_named_params = _filtered_iter
+    vg._iter_named_params = _aligned_iter
     vg._weight_metadata = None
-    print(f"[grpo-vllm] Patched vLLM weight sync to LoRA-adapted projections only ({len(needles)} module types).", flush=True)
 
 
 def run_grpo_stage(
@@ -556,7 +587,7 @@ def run_grpo_stage(
             peft_config=peft_cfg,
             callbacks=callbacks,
         )
-        _patch_vllm_lora_only_weight_sync(trainer, list(lcfg["target_modules"]))
+        _patch_vllm_gemma4_weight_sync(trainer, merged_model_path)
         existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
         resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
         print(f"[grpo] Starting GRPOTrainer.train (max_steps={grpo_args.max_steps})...", flush=True)
