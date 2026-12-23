@@ -238,12 +238,27 @@ def _start_local_vllm_server(
     raise TimeoutError(f"trl vllm-serve did not become healthy at {health_url} within {startup_timeout_sec}s")
 
 
+def _count_physical_gpus() -> int:
+    """Count NVIDIA GPUs via nvidia-smi WITHOUT initializing torch.cuda (preserves CUDA_VISIBLE_DEVICES)."""
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if res.returncode == 0:
+            return len([line for line in res.stdout.splitlines() if line.strip()])
+    except Exception:
+        pass
+    return 0
+
+
 def _setup_grpo_vllm(
     gcfg: dict[str, Any], merged_model_path: Path
 ) -> tuple[bool, str, str, int, subprocess.Popen[Any] | None, Any]:
-    """Configure TRL vLLM rollout server (GPU 0 -> vLLM, GPU 1 -> trainer) with safe fallbacks."""
-    import torch
-
+    """Configure TRL vLLM rollout server (GPU 0 -> vLLM, GPU 1 -> trainer) BEFORE importing torch."""
     want_vllm = bool(gcfg.get("use_vllm", True))
     vllm_mode = str(gcfg.get("vllm_mode", "server"))
     vllm_host = str(gcfg.get("vllm_server_host", "127.0.0.1"))
@@ -251,16 +266,16 @@ def _setup_grpo_vllm(
     if not want_vllm:
         return False, vllm_mode, vllm_host, vllm_port, None, "auto"
 
-    try:
-        import vllm  # noqa: F401
-    except Exception as exc:
-        print(f"[grpo] vLLM not installed ({exc}); falling back to HF generate().", flush=True)
+    import importlib.util
+
+    if importlib.util.find_spec("vllm") is None:
+        print("[grpo] vLLM not installed; falling back to HF generate().", flush=True)
         return False, vllm_mode, vllm_host, vllm_port, None, "auto"
 
     if vllm_mode != "server":
         return True, vllm_mode, vllm_host, vllm_port, None, "auto"
 
-    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    n_gpus = _count_physical_gpus()
     if n_gpus < 2:
         print(f"[grpo] Only {n_gpus} GPU visible; switching vllm_mode from 'server' -> 'colocate'.", flush=True)
         return True, "colocate", vllm_host, vllm_port, None, "auto"
@@ -274,8 +289,10 @@ def _setup_grpo_vllm(
         max_model_len=int(gcfg.get("vllm_max_model_len", 6144)),
         max_images_per_prompt=int(gcfg.get("video_prompt_keyframes", 8)),
     )
-    torch.cuda.set_device(1)
-    return True, "server", vllm_host, vllm_port, proc, {"": "cuda:1"}
+    # Pin the trainer process strictly to physical GPU 1 so accelerate/Trainer's cuda:0 never touches vLLM's GPU 0
+    os.environ["CUDA_VISIBLE_DEVICES"] = "1"
+    print("[grpo] Pinned trainer process to physical GPU 1 (CUDA_VISIBLE_DEVICES=1).", flush=True)
+    return True, "server", vllm_host, vllm_port, proc, {"": "cuda:0"}
 
 
 def _load_grpo_policy_model(cfg: dict[str, Any], merged_model_path: Path, device_map: Any) -> Any:
@@ -446,6 +463,11 @@ def run_grpo_stage(
             "Run Stage 2 SFT with merge_on_complete=true (or `tunevlm train merge`) first."
         )
 
+    # Start vLLM on GPU 0 and pin trainer process to CUDA_VISIBLE_DEVICES=1 BEFORE importing torch
+    want_vllm, vllm_mode, vllm_host, vllm_port, vllm_proc, device_map = _setup_grpo_vllm(
+        gcfg, merged_model_path
+    )
+
     import torch
     from peft import LoraConfig
     from transformers import AutoProcessor
@@ -461,9 +483,6 @@ def run_grpo_stage(
         elif hasattr(vp, "num_frames"):
             vp.num_frames = int(vcfg.get("max_frames", 24))
 
-    want_vllm, vllm_mode, vllm_host, vllm_port, vllm_proc, device_map = _setup_grpo_vllm(
-        gcfg, merged_model_path
-    )
     try:
         model = _load_grpo_policy_model(cfg, merged_model_path, device_map)
         lcfg = cfg["lora"]
