@@ -15,7 +15,6 @@ from typing import Any
 from tunevlm.train.formatting import _subsample_indices, example_to_gemma4_messages, load_packed_jsonl
 from tunevlm.train.rewards import StrudelGRPORewardFunction
 from tunevlm.train.sft import (
-    _ListDataset,
     _maybe_patch_liger_gemma4,
     _resolve_attn_implementation,
     merge_lora_adapter,
@@ -28,6 +27,49 @@ from tunevlm.train.tracking import (
 )
 
 
+def _prepare_single_grpo_row(
+    r: dict[str, Any],
+    *,
+    data_root: Path,
+    system_prompt: str,
+    prefer_mp4: bool,
+    max_video_frames: int,
+    video_reward_keyframes: int,
+    hf_dataset_repo: str | None,
+) -> dict[str, Any]:
+    """Build one TRL GRPOTrainer row carrying Gemma 4 multimodal `prompt` messages + reward metadata."""
+    msgs = example_to_gemma4_messages(
+        r,
+        data_root=data_root,
+        system_prompt=system_prompt,
+        prefer_mp4=prefer_mp4,
+        max_video_frames=max_video_frames,
+        include_target_assistant=False,
+        hf_dataset_repo=hf_dataset_repo,
+    )
+    pstyle = str(r.get("prompt_style") or "rl_text")
+    rl_mod = pstyle.replace("rl_", "", 1) if pstyle.startswith("rl_") else "text"
+    user_txt = str((r.get("messages") or [{}])[0].get("content") or "")
+    visual_rels: list[str] = []
+    if r.get("images"):
+        visual_rels = [str(p) for p in r["images"][:1] if p]
+    elif r.get("video_frames"):
+        frames = [str(p) for p in r["video_frames"] if p]
+        if frames:
+            idxs = _subsample_indices(len(frames), max(1, video_reward_keyframes))
+            visual_rels = [frames[i] for i in idxs]
+
+    return {
+        "example_id": r["example_id"],
+        "prompt": msgs,
+        "rl_modality": rl_mod,
+        "prompt_text": user_txt,
+        "duration_sec": float(r.get("duration_sec") or 20.0),
+        "visual_rels_json": json.dumps(visual_rels),
+        "scene_cuts_json": json.dumps(r.get("scene_cuts") or []),
+    }
+
+
 def _prepare_grpo_rows(
     rows: list[dict[str, Any]],
     *,
@@ -38,42 +80,56 @@ def _prepare_grpo_rows(
     video_reward_keyframes: int,
     hf_dataset_repo: str | None,
 ) -> list[dict[str, Any]]:
-    """Build TRL GRPOTrainer rows carrying Gemma 4 multimodal `prompt` messages + reward metadata columns."""
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        msgs = example_to_gemma4_messages(
+    """Eagerly prepare a small slice of GRPO rows (used by `--dry-run`)."""
+    return [
+        _prepare_single_grpo_row(
             r,
             data_root=data_root,
             system_prompt=system_prompt,
             prefer_mp4=prefer_mp4,
             max_video_frames=max_video_frames,
-            include_target_assistant=False,
+            video_reward_keyframes=video_reward_keyframes,
             hf_dataset_repo=hf_dataset_repo,
         )
-        pstyle = str(r.get("prompt_style") or "rl_text")
-        rl_mod = pstyle.replace("rl_", "", 1) if pstyle.startswith("rl_") else "text"
-        user_txt = str((r.get("messages") or [{}])[0].get("content") or "")
-        visual_rels: list[str] = []
-        if r.get("images"):
-            visual_rels = [str(p) for p in r["images"][:1] if p]
-        elif r.get("video_frames"):
-            frames = [str(p) for p in r["video_frames"] if p]
-            if frames:
-                idxs = _subsample_indices(len(frames), max(1, video_reward_keyframes))
-                visual_rels = [frames[i] for i in idxs]
+        for r in rows
+    ]
 
-        out.append(
-            {
-                "example_id": r["example_id"],
-                "prompt": msgs,
-                "rl_modality": rl_mod,
-                "prompt_text": user_txt,
-                "duration_sec": float(r.get("duration_sec") or 20.0),
-                "visual_rels_json": json.dumps(visual_rels),
-                "scene_cuts_json": json.dumps(r.get("scene_cuts") or []),
-            }
+
+class _LazyGRPODataset:
+    """Map-style dataset that loads PIL images/video frames lazily per item (0s startup, low RAM)."""
+
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        data_root: Path,
+        system_prompt: str,
+        prefer_mp4: bool,
+        max_video_frames: int,
+        video_reward_keyframes: int,
+        hf_dataset_repo: str | None,
+    ) -> None:
+        self.rows = rows
+        self.data_root = data_root
+        self.system_prompt = system_prompt
+        self.prefer_mp4 = prefer_mp4
+        self.max_video_frames = max_video_frames
+        self.video_reward_keyframes = video_reward_keyframes
+        self.hf_dataset_repo = hf_dataset_repo
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        return _prepare_single_grpo_row(
+            self.rows[idx],
+            data_root=self.data_root,
+            system_prompt=self.system_prompt,
+            prefer_mp4=self.prefer_mp4,
+            max_video_frames=self.max_video_frames,
+            video_reward_keyframes=self.video_reward_keyframes,
+            hf_dataset_repo=self.hf_dataset_repo,
         )
-    return out
 
 
 def _start_local_vllm_server(
@@ -350,7 +406,7 @@ def run_grpo_stage(
             target_modules=list(lcfg["target_modules"]),
             task_type="CAUSAL_LM",
         )
-        prepared = _prepare_grpo_rows(
+        train_ds = _LazyGRPODataset(
             raw_rows,
             data_root=data_root,
             system_prompt=cfg.get("system_prompt", ""),
@@ -359,7 +415,6 @@ def run_grpo_stage(
             video_reward_keyframes=int(cfg["reward"].get("video_reward_keyframes", 6)),
             hf_dataset_repo=hf_repo,
         )
-        train_ds = _ListDataset(prepared)
         is_smoke = smoke_steps is not None
         report_to, run_name = configure_wandb_env(
             cfg, run_name=f"tunevlm-{cfg['stage_name']}", is_smoke=is_smoke
@@ -375,8 +430,10 @@ def run_grpo_stage(
             vllm_host=vllm_host,
             vllm_port=vllm_port,
         )
+        print(f"[grpo] Warming up reward scorers ({len(raw_rows)} lazy RL prompts)...", flush=True)
         reward_fn = StrudelGRPORewardFunction(cfg)
         reward_fn.warmup()
+        print("[grpo] Reward scorers ready; initializing GRPOTrainer...", flush=True)
         if on_model_loaded is not None:
             on_model_loaded()
 
@@ -393,6 +450,7 @@ def run_grpo_stage(
         )
         existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
         resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
+        print(f"[grpo] Starting GRPOTrainer.train (max_steps={grpo_args.max_steps})...", flush=True)
         train_result = trainer.train(resume_from_checkpoint=resume_from_ckpt)
     finally:
         if vllm_proc is not None and vllm_proc.poll() is None:
