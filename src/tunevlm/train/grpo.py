@@ -105,6 +105,8 @@ def _start_local_vllm_server(
         "--max-model-len",
         str(max_model_len),
         "--trust-remote-code",
+        "--mm-processor-kwargs",
+        '{"do_sample_frames": false}',
     ]
     print(f"[grpo-vllm] Launching server on GPU {gpu_id}: {' '.join(cmd)}", flush=True)
     proc = subprocess.Popen(cmd, env=env)
@@ -161,7 +163,7 @@ def _setup_grpo_vllm(
         max_model_len=int(gcfg.get("vllm_max_model_len", 6144)),
     )
     torch.cuda.set_device(1)
-    return True, "server", vllm_host, vllm_port, proc, {"": 1}
+    return True, "server", vllm_host, vllm_port, proc, {"": "cuda:1"}
 
 
 def _load_grpo_policy_model(cfg: dict[str, Any], merged_model_path: Path, device_map: Any) -> Any:
