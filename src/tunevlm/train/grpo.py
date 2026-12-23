@@ -361,6 +361,7 @@ def _build_grpo_config(
         "per_device_train_batch_size": int(gcfg.get("per_device_train_batch_size", 1)),
         "gradient_accumulation_steps": int(gcfg.get("gradient_accumulation_steps", 8)),
         "num_generations": int(gcfg.get("num_generations", 6)),
+        "num_iterations": int(gcfg.get("num_iterations", 1)),
         "max_prompt_length": int(gcfg.get("max_prompt_length", 2560)),
         "max_completion_length": int(gcfg.get("max_completion_length", 3072)),
         "learning_rate": float(gcfg.get("learning_rate", 5.0e-6)),

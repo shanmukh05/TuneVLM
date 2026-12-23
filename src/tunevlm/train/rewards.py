@@ -425,6 +425,63 @@ class StrudelGRPORewardFunction:
             for i in range(n)
         ]
 
+    @staticmethod
+    def _log_batch_components(
+        rendered: list[dict[str, Any]],
+        valid_items: list[dict[str, Any]],
+        neural_list: list[dict[str, float | None]],
+        rewards: list[float],
+    ) -> None:
+        import statistics
+
+        n = max(1, len(rendered))
+        healthy_n = len(valid_items)
+        render_ok = sum(1 for it in rendered if it["early_reward"] != 0.0)
+        mod = valid_items[0]["rl_modality"] if valid_items else (rendered[0].get("rl_modality") or "?")
+
+        def _mean(vals: list[float]) -> float | None:
+            return round(float(statistics.mean(vals)), 4) if vals else None
+
+        claps = [float(ns["clap_text_sim"]) for ns in neural_list if ns.get("clap_text_sim") is not None]
+        ces = [float(ns["audiobox_ce"]) for ns in neural_list if ns.get("audiobox_ce") is not None]
+        pqs = [float(ns["audiobox_pq"]) for ns in neural_list if ns.get("audiobox_pq") is not None]
+        viss = [float(ns["visual_audio_sim"]) for ns in neural_list if ns.get("visual_audio_sim") is not None]
+        cuts = [float(it["cut_score"]) for it in valid_items if it.get("rl_modality") == "video"]
+        forms = [float(it["form_score"]) for it in valid_items]
+
+        metrics: dict[str, float] = {
+            "reward_components/render_rate": round(render_ok / n, 4),
+            "reward_components/healthy_rate": round(healthy_n / n, 4),
+            "reward_components/reward_mean": round(float(statistics.mean(rewards)), 4),
+        }
+        for k, vals in (
+            ("reward_components/clap_text_sim", claps),
+            ("reward_components/audiobox_ce", ces),
+            ("reward_components/audiobox_pq", pqs),
+            ("reward_components/visual_audio_sim", viss),
+            ("reward_components/cut_sync", cuts),
+            ("reward_components/form_structure", forms),
+        ):
+            m = _mean(vals)
+            if m is not None:
+                metrics[k] = m
+
+        print(
+            f"[grpo-reward] mod={mod} healthy={healthy_n}/{n} rew={metrics['reward_components/reward_mean']:.3f} "
+            f"clap={metrics.get('reward_components/clap_text_sim')} "
+            f"ce={metrics.get('reward_components/audiobox_ce')} "
+            f"pq={metrics.get('reward_components/audiobox_pq')} "
+            f"vis={metrics.get('reward_components/visual_audio_sim')}",
+            flush=True,
+        )
+        try:
+            import wandb
+
+            if wandb.run is not None:
+                wandb.log(metrics, commit=False)
+        except Exception:
+            pass
+
     def __call__(
         self,
         completions: list[Any],
@@ -450,9 +507,12 @@ class StrudelGRPORewardFunction:
                     rewards[it["idx"]] = float(it["early_reward"])
                 else:
                     valid_items.append(it)
+            neural_list: list[dict[str, float | None]] = []
             if valid_items:
-                for it, ns in zip(valid_items, self.neural.score_batch_neural(valid_items)):
+                neural_list = self.neural.score_batch_neural(valid_items)
+                for it, ns in zip(valid_items, neural_list):
                     rewards[it["idx"]] = self._combine_reward(it, ns)
+            self._log_batch_components(rendered, valid_items, neural_list, rewards)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         return rewards
