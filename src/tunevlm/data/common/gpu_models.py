@@ -792,9 +792,17 @@ class NeuralAudioScorer:
     def _load_clap(self) -> None:
         if self._clap is None and self.enable_clap:
             import laion_clap
+            from huggingface_hub import hf_hub_download
 
             model = laion_clap.CLAP_Module(enable_fusion=False, device=self.device)
-            model.load_ckpt()
+            try:
+                ckpt_path = hf_hub_download(
+                    repo_id="lukewys/laion_clap",
+                    filename="630k-audioset-best.pt",
+                )
+                model.load_ckpt(ckpt=ckpt_path)
+            except Exception:
+                model.load_ckpt()
             self._clap = model
 
     def _load_mert(self) -> None:
