@@ -394,7 +394,7 @@ def _build_grpo_config(
 
 
 def _patch_vllm_gemma4_weight_sync(trainer: Any, merged_model_path: Path) -> None:
-    """Align HF Gemma 4 parameter names with the exact safetensors keys vLLM loaded at cold start."""
+    """Align HF Gemma 4 parameter + buffer names 1:1 with the exact safetensors keys vLLM loaded at cold start."""
     vg = getattr(trainer, "vllm_generation", None)
     if vg is None or not hasattr(vg, "_iter_named_params"):
         return
@@ -407,36 +407,58 @@ def _patch_vllm_gemma4_weight_sync(trainer: Any, merged_model_path: Path) -> Non
     if not sf_keys:
         return
 
+    # Persistent buffers (e.g. Gemma 4's 48 `layer_scalar` tensors) are saved in safetensors
+    # and loaded by vLLM at cold start, but omitted by HF `named_parameters()`.
+    unwrapped = trainer.accelerator.unwrap_model(trainer.model)
+    base_model = unwrapped.get_base_model() if hasattr(unwrapped, "get_base_model") else unwrapped
+    buffer_map = dict(base_model.named_buffers())
+
     orig_iter = vg._iter_named_params
     logged_once = {"done": False}
 
+    def _remap_key(name: str) -> str | None:
+        if name in sf_keys:
+            return name
+        for old, new in (
+            ("embed_vision.multimodal_embedder.", "embed_vision."),
+            ("embed_vision.", "vision_embedder."),
+        ):
+            cand = name.replace(old, new)
+            if cand in sf_keys:
+                return cand
+        return None
+
     def _aligned_iter():
-        remapped: list[str] = []
+        seen: set[str] = set()
+        remapped = 0
         skipped: list[str] = []
-        sent = 0
+        extra_bufs = 0
         for name, param in orig_iter():
-            out_name = name
-            if out_name not in sf_keys:
-                cand = out_name.replace("embed_vision.", "vision_embedder.")
-                if cand in sf_keys:
-                    remapped.append(f"{out_name} -> {cand}")
-                    out_name = cand
-                else:
-                    skipped.append(out_name)
-                    continue
-            sent += 1
+            out_name = _remap_key(name)
+            if out_name is None:
+                skipped.append(name)
+                continue
+            if out_name != name:
+                remapped += 1
+            seen.add(out_name)
             yield out_name, param
+        # Yield any cold-start persistent buffers (e.g. 48x `layer_scalar`) not in named_parameters()
+        for bname, buf in buffer_map.items():
+            out_name = _remap_key(bname)
+            if out_name is not None and out_name not in seen:
+                seen.add(out_name)
+                extra_bufs += 1
+                yield out_name, buf
         if not logged_once["done"]:
             logged_once["done"] = True
+            missing = sorted(sf_keys - seen)
             print(
-                f"[grpo-vllm] Syncing {sent}/{len(sf_keys)} cold-start params "
-                f"(remapped={len(remapped)}, skipped={len(skipped)}).",
+                f"[grpo-vllm] Syncing {len(seen)}/{len(sf_keys)} cold-start tensors "
+                f"(remapped={remapped}, buffers={extra_bufs}, skipped={len(skipped)}, missing={len(missing)}).",
                 flush=True,
             )
-            if remapped:
-                print(f"[grpo-vllm] Remapped: {remapped[:5]}", flush=True)
-            if skipped:
-                print(f"[grpo-vllm] Skipped HF-only params: {skipped[:8]}", flush=True)
+            if missing:
+                print(f"[grpo-vllm] Still missing: {missing[:8]}", flush=True)
 
     vg._iter_named_params = _aligned_iter
     vg._weight_metadata = None
