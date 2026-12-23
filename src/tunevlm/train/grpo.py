@@ -87,7 +87,7 @@ def _start_local_vllm_server(
     startup_timeout_sec: int = 360,
 ) -> subprocess.Popen[Any]:
     """Launch `trl vllm-serve` pinned to a dedicated GPU and wait for /health/ to return 200."""
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k != "PYTORCH_CUDA_ALLOC_CONF"}
     env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
     cmd = [
         "trl",
@@ -104,6 +104,7 @@ def _start_local_vllm_server(
         str(gpu_memory_utilization),
         "--max-model-len",
         str(max_model_len),
+        "--trust-remote-code",
     ]
     print(f"[grpo-vllm] Launching server on GPU {gpu_id}: {' '.join(cmd)}", flush=True)
     proc = subprocess.Popen(cmd, env=env)
@@ -221,7 +222,7 @@ def _build_grpo_config(
         "top_p": float(gcfg.get("top_p", 0.95)),
         "top_k": int(gcfg.get("top_k", 64)),
         "bf16": bool(gcfg.get("bf16", True)),
-        "logging_steps": int(gcfg.get("logging_steps", 5)),
+        "logging_steps": 1 if smoke_steps is not None else int(gcfg.get("logging_steps", 5)),
         "save_steps": int(gcfg.get("save_steps", 50)),
         "save_total_limit": int(gcfg.get("save_total_limit", 4)),
         "remove_unused_columns": False,

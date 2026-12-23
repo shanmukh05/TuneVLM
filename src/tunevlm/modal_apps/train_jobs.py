@@ -399,7 +399,12 @@ def run_merge_remote(
     memory=98304,
     timeout=3600 * 12,
     volumes=VOLUMES,
-    env={**COMMON_ENV, "VLLM_WORKER_MULTIPROC_METHOD": "spawn"},
+    env={
+        **COMMON_ENV,
+        "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+        "VLLM_CACHE_ROOT": "/hf-cache/vllm",
+        "FLASHINFER_WORKSPACE_DIR": "/hf-cache/flashinfer",
+    },
     secrets=SECRETS,
 )
 def run_grpo_remote(

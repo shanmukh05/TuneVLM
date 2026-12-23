@@ -276,7 +276,7 @@ class StrudelGRPORewardFunction:
         try:
             dsp = compute_dsp_diff_metrics(None, wav_path, scene_cuts=cuts)
             if dsp.cut_onset_delta_ms is not None:
-                return _clamp01(1.0 - (dsp.cut_onset_delta_ms / 500.0))
+                return _clamp01(1.0 - (dsp.cut_onset_delta_ms / 250.0))
             return 0.5
         except Exception:
             return 0.25
@@ -367,14 +367,14 @@ class StrudelGRPORewardFunction:
             ns.get("visual_audio_sim"),
         )
         audiobox_norm = (
-            _clamp01(((0.5 * ce_val + 0.5 * pq_val) - 1.0) / 9.0)
+            _clamp01(((0.5 * ce_val + 0.5 * pq_val) - 4.5) / 4.5)
             if (ce_val is not None and pq_val is not None)
             else 0.5
         )
         components = {
-            "clap_text": _clamp01(((clap_val if clap_val is not None else 0.30) - 0.05) / 0.50),
+            "clap_text": _clamp01(((clap_val if clap_val is not None else 0.30) - 0.05) / 0.60),
             "audiobox": audiobox_norm,
-            "visual_audio_sim": _clamp01(((vis_val if vis_val is not None else 0.20) + 0.05) / 0.50),
+            "visual_audio_sim": _clamp01(((vis_val if vis_val is not None else 0.65) - 0.55) / 0.25),
             "cut_sync": item["cut_score"],
             "form_structure": item["form_score"],
         }

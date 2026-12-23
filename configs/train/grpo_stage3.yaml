@@ -10,7 +10,7 @@ grpo:
   hub_repo_id: "tensorfiend/tunevlm-gemma4-12b"
   max_steps: 300
   per_device_train_batch_size: 1
-  gradient_accumulation_steps: 8
+  gradient_accumulation_steps: 12      # Divisible by num_generations=6 (2 prompts x 6 rollouts = 12 completions/step)
   num_generations: 6                   # Group size G=6 (fits cleanly on 80GB H100 with multimodal context)
   max_prompt_length: 2560
   max_completion_length: 8192          # Generous budget so Strudel scripts never truncate mid-rollout
