@@ -60,6 +60,21 @@ def _build_grpo_video_prompt_messages(
     return msgs
 
 
+def _materialize_pil_images_in_messages(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure every `{"type": "image", "image": ...}` block carries a PIL.Image (required by TRL vllm_client)."""
+    from PIL import Image
+
+    for msg in msgs:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image" and isinstance(part.get("image"), str):
+                with Image.open(part["image"]) as im:
+                    part["image"] = im.convert("RGB")
+    return msgs
+
+
 def _prepare_single_grpo_row(
     r: dict[str, Any],
     *,
@@ -83,14 +98,16 @@ def _prepare_single_grpo_row(
             hf_dataset_repo=hf_dataset_repo,
         )
     else:
-        msgs = example_to_gemma4_messages(
-            r,
-            data_root=data_root,
-            system_prompt=system_prompt,
-            prefer_mp4=prefer_mp4,
-            max_video_frames=max_video_frames,
-            include_target_assistant=False,
-            hf_dataset_repo=hf_dataset_repo,
+        msgs = _materialize_pil_images_in_messages(
+            example_to_gemma4_messages(
+                r,
+                data_root=data_root,
+                system_prompt=system_prompt,
+                prefer_mp4=prefer_mp4,
+                max_video_frames=max_video_frames,
+                include_target_assistant=False,
+                hf_dataset_repo=hf_dataset_repo,
+            )
         )
     user_txt = str((r.get("messages") or [{}])[0].get("content") or "")
     visual_rels: list[str] = []
@@ -375,6 +392,11 @@ def _build_grpo_config(
         grpo_kwargs["use_vllm"] = True
         if "vllm_mode" in sig:
             grpo_kwargs["vllm_mode"] = vllm_mode
+        # Token-level IS avoids exp(-2800 * 0.017) ~ 1e-13 gradient collapse on long Strudel sequences
+        if "vllm_importance_sampling_mode" in sig:
+            grpo_kwargs["vllm_importance_sampling_mode"] = "token_truncate"
+        if "mask_truncated_completions" in sig:
+            grpo_kwargs["mask_truncated_completions"] = True
         if vllm_mode == "server":
             if "vllm_server_base_url" in sig:
                 grpo_kwargs["vllm_server_base_url"] = f"http://{vllm_host}:{vllm_port}"
