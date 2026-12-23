@@ -290,6 +290,10 @@ def _build_grpo_config(
     sig = inspect.signature(GRPOConfig.__init__).parameters
     warmup_val = float(gcfg.get("warmup_ratio", 0.05))
     grpo_kwargs["warmup_ratio" if "warmup_ratio" in sig else "warmup_steps"] = warmup_val
+    if "gradient_checkpointing" in sig:
+        grpo_kwargs["gradient_checkpointing"] = bool(cfg["model"].get("gradient_checkpointing", True))
+    if "gradient_checkpointing_kwargs" in sig and grpo_kwargs.get("gradient_checkpointing"):
+        grpo_kwargs["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
     if "chat_template_kwargs" in sig:
         grpo_kwargs["chat_template_kwargs"] = {
             "enable_thinking": bool(cfg["model"].get("enable_thinking", True))
@@ -299,12 +303,20 @@ def _build_grpo_config(
         if "vllm_mode" in sig:
             grpo_kwargs["vllm_mode"] = vllm_mode
         if vllm_mode == "server":
+            if "vllm_server_base_url" in sig:
+                grpo_kwargs["vllm_server_base_url"] = f"http://{vllm_host}:{vllm_port}"
             if "vllm_server_host" in sig:
                 grpo_kwargs["vllm_server_host"] = vllm_host
             if "vllm_server_port" in sig:
                 grpo_kwargs["vllm_server_port"] = vllm_port
         elif "vllm_gpu_memory_utilization" in sig:
             grpo_kwargs["vllm_gpu_memory_utilization"] = 0.35
+
+    dropped = [k for k in list(grpo_kwargs) if k not in sig]
+    if dropped:
+        print(f"[grpo] Dropping unsupported GRPOConfig kwargs for installed TRL: {dropped}", flush=True)
+        for k in dropped:
+            grpo_kwargs.pop(k, None)
     return GRPOConfig(**grpo_kwargs)
 
 
