@@ -297,28 +297,33 @@ class StrudelGRPORewardFunction:
         scratch_dir: Path,
     ) -> dict[str, Any]:
         """Phase 1 (CPU thread-pool safe): parse, guardrails, Node Superdough WAV render, DSP cut-sync."""
+        rl_mod = str(meta.get("rl_modality") or "text")
         thinking, code = parse_gemma4_output(completion_text)
         if not code.strip():
-            return {"idx": idx, "early_reward": 0.0}
+            return {"idx": idx, "early_reward": 0.0, "rl_modality": rl_mod}
         if not evaluate_guardrails(thinking, complementary_text=None, enforce_non_visual=False).passed:
-            return {"idx": idx, "early_reward": 0.0}
+            return {"idx": idx, "early_reward": 0.0, "rl_modality": rl_mod}
 
         dur = min(
             float(self.rcfg.get("render_duration_sec", 20.0)),
             max(12.0, float(meta.get("duration_sec") or 20.0)),
         )
         wav_path = scratch_dir / f"rollout_{idx}.wav"
-        r_res = render_strudel_wav(
-            code,
-            wav_path,
-            self.asset_cache,
-            seconds=dur,
-            timeout_sec=float(self.rcfg.get("render_timeout_sec", 45.0)),
-        )
+        try:
+            r_res = render_strudel_wav(
+                code,
+                wav_path,
+                self.asset_cache,
+                seconds=dur,
+                timeout_sec=float(self.rcfg.get("render_timeout_sec", 45.0)),
+            )
+        except Exception as exc:
+            print(f"[grpo-reward] Warning: render_strudel_wav error on rollout {idx}: {exc}", flush=True)
+            return {"idx": idx, "early_reward": 0.0, "rl_modality": rl_mod}
         if not r_res.valid or not wav_path.is_file():
-            return {"idx": idx, "early_reward": 0.0}
+            return {"idx": idx, "early_reward": 0.0, "rl_modality": rl_mod}
         if not self._is_audio_healthy(r_res):
-            return {"idx": idx, "early_reward": 0.05}
+            return {"idx": idx, "early_reward": 0.05, "rl_modality": rl_mod}
 
         ver = r_res.verification
         form_score = _structural_form_score(
@@ -326,7 +331,6 @@ class StrudelGRPORewardFunction:
             has_form_modifiers=bool(ver and ver.has_form_modifiers),
             sound_count=len(ver.sounds) if ver else 0,
         )
-        rl_mod = str(meta.get("rl_modality") or "text")
         prompt_text = str(meta.get("prompt_text") or "")
         return {
             "idx": idx,

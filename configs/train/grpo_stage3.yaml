@@ -25,7 +25,7 @@ grpo:
   top_k: 64
   bf16: true
   logging_steps: 5
-  save_steps: 50
+  save_steps: 25
   save_total_limit: 4
   seed: 2026
   merge_on_complete: true

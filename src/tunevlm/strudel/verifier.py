@@ -122,10 +122,10 @@ class StrudelVerifier:
             )
 
         _, valid_sounds = load_sound_catalog(self.catalog_path)
-        used_sounds = list(parsed.get("sounds", []))
+        used_sounds = [str(s) for s in parsed.get("sounds", [])]
         unknown = sorted(set(used_sounds) - valid_sounds)
         events = list(parsed.get("events", []))
-        methods_list = list(parsed.get("methods", []))
+        methods_list = [str(m) for m in parsed.get("methods", [])]
         onset_count = sum(1 for ev in events if ev.get("onset"))
         form_mods = bool(
             {"mask", "when", "arrange", "struct", "every", "chunk"} & set(methods_list)

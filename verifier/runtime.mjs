@@ -111,7 +111,7 @@ function collectSounds(events) {
     const val = ev.value ?? {};
     const s = val.s;
     if (!s || ['-', '~', '_'].includes(s)) continue;
-    sounds.add(val.bank ? `${val.bank}_${s}` : s);
+    sounds.add(val.bank ? `${val.bank}_${s}` : String(s));
   }
   return [...sounds].sort();
 }

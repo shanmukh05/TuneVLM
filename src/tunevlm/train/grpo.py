@@ -635,7 +635,10 @@ def run_grpo_stage(
         _patch_vllm_gemma4_weight_sync(trainer, merged_model_path)
         existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
         resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
-        print(f"[grpo] Starting GRPOTrainer.train (max_steps={grpo_args.max_steps})...", flush=True)
+        print(
+            f"[grpo] Starting GRPOTrainer.train (max_steps={grpo_args.max_steps}, resume={resume_from_ckpt})...",
+            flush=True,
+        )
         train_result = trainer.train(resume_from_checkpoint=resume_from_ckpt)
     finally:
         if vllm_proc is not None and vllm_proc.poll() is None:
