@@ -23,8 +23,8 @@ This is the exact, ordered step-by-step runbook to execute the **Full-tier (`--t
    .venv/bin/modal volume rm -r tunelm-v2-data stages
 
    # Clear local smoke manifests & viewer audio cache
-   rm -rf datasets/v2/stages .cache/viewer-modal-media
-   mkdir -p datasets/v2/stages
+   rm -rf datasets/stages .cache/viewer-modal-media
+   mkdir -p datasets/stages
    ```
 4. **Set shell helper for clean commands (run once per terminal session):**
    ```bash
@@ -46,8 +46,8 @@ tunevlm data prepare --stage 1a --tier full --modal
 ```
 Sync the lightweight manifest locally for QA Studio:
 ```bash
-mkdir -p datasets/v2/stages/01_text_to_strudel
-modal volume get --force tunelm-v2-data stages/01_text_to_strudel/manifest.parquet datasets/v2/stages/01_text_to_strudel/manifest.parquet
+mkdir -p datasets/stages/01_text_to_strudel
+modal volume get --force tunelm-v2-data stages/01_text_to_strudel/manifest.parquet datasets/stages/01_text_to_strudel/manifest.parquet
 ```
 
 ### Step 2 — Stage 2A (`03_image_to_strudel`: `2,100` realistic image–audio pairs)
@@ -61,8 +61,8 @@ modal run --detach src/tunevlm/modal_apps/data_jobs.py::prepare_stage \
 *(Monitor progress live at `https://modal.com/apps`. If ever preempted, simply re-run the exact same command — it automatically resumes from the latest checkpoint!)*
 Sync manifest locally when done:
 ```bash
-mkdir -p datasets/v2/stages/03_image_to_strudel
-modal volume get --force tunelm-v2-data stages/03_image_to_strudel/manifest.parquet datasets/v2/stages/03_image_to_strudel/manifest.parquet
+mkdir -p datasets/stages/03_image_to_strudel
+modal volume get --force tunelm-v2-data stages/03_image_to_strudel/manifest.parquet datasets/stages/03_image_to_strudel/manifest.parquet
 ```
 
 ### Step 3 — Stage 2B (`04_video_to_strudel`: `800` clips = `480` Pexels + `320` Strict VidMuse)
@@ -77,8 +77,8 @@ modal run --detach src/tunevlm/modal_apps/data_jobs.py::prepare_stage \
 ```
 Sync manifest locally when done:
 ```bash
-mkdir -p datasets/v2/stages/04_video_to_strudel
-modal volume get --force tunelm-v2-data stages/04_video_to_strudel/manifest.parquet datasets/v2/stages/04_video_to_strudel/manifest.parquet
+mkdir -p datasets/stages/04_video_to_strudel
+modal volume get --force tunelm-v2-data stages/04_video_to_strudel/manifest.parquet datasets/stages/04_video_to_strudel/manifest.parquet
 ```
 
 ### Step 4 — Stage 3A (`06_rl_pool`: `1,500` strictly disjoint unlabeled GRPO items)
@@ -86,8 +86,8 @@ modal volume get --force tunelm-v2-data stages/04_video_to_strudel/manifest.parq
 - **Est. Time / Cost:** `~5–15 min` · **`~$1` Modal**
 ```bash
 tunevlm data prepare --stage 3a --tier full --modal
-mkdir -p datasets/v2/stages/06_rl_pool
-modal volume get --force tunelm-v2-data stages/06_rl_pool/manifest.parquet datasets/v2/stages/06_rl_pool/manifest.parquet
+mkdir -p datasets/stages/06_rl_pool
+modal volume get --force tunelm-v2-data stages/06_rl_pool/manifest.parquet datasets/stages/06_rl_pool/manifest.parquet
 ```
 
 ### Step 5 — Phase A Human QA Spot-Check (Before Spending Gemini Tokens!)
@@ -98,7 +98,7 @@ Launch the QA Studio locally — either **directly from Hugging Face with zero b
 tunevlm data viewer --hf-repo code2music-omni
 
 # Option B: Stream in-progress stages directly from Modal Volume (requires local manifest.parquet)
-tunevlm data viewer --data-root datasets/v2 --modal-volume tunelm-v2-data
+tunevlm data viewer --data-root datasets --modal-volume tunelm-v2-data
 ```
 Open `http://127.0.0.1:8420`:
 - Open **📊 Analytics** on Stages 1A, 2A, and 2B to verify **Demucs Retention**, **Silence Holes**, **Harmonicity**, **Music/Vocal Ratio**, **Cross-Modal Sim**, and **Source Balance**.
@@ -176,7 +176,7 @@ tunevlm data costs
 
 # Open QA Studio to audit lowest-fidelity samples (Sort: Lowest Fidelity) & reject outliers
 tunevlm data viewer --hf-repo code2music-omni
-# (Or locally / against Modal Volume: tunelm data viewer --data-root datasets/v2 --modal-volume tunelm-v2-data)
+# (Or locally / against Modal Volume: tunelm data viewer --data-root datasets --modal-volume tunelm-v2-data)
 ```
 
 ### Step 12 — Stage 07 Audio-Stripped Gemma 4 12B Pack

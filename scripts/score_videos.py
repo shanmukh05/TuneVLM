@@ -2,11 +2,11 @@
 """Score silent videos with TuneVLM (Modal vLLM) -> Strudel JS, MP3 audio, scored MP4, and metadata JSON.
 
 Usage examples:
-  # Score all videos in datasets/v2/trials/videos using GRPO Step 200 (default):
+  # Score all videos in datasets/trials/videos using GRPO Step 200 (default):
   .venv/bin/python scripts/score_videos.py
 
   # Score with a different checkpoint alias (grpo_200, grpo_100, sft2, sft1, base, hf) or custom path:
-  .venv/bin/python scripts/score_videos.py --model sft2 --results-dir datasets/v2/trials/results_sft2
+  .venv/bin/python scripts/score_videos.py --model sft2 --results-dir datasets/trials/results_sft2
 
   # Add optional musical direction or overwrite existing outputs:
   .venv/bin/python scripts/score_videos.py --prompt "Dark cinematic synthwave tension." --overwrite
@@ -345,13 +345,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--videos-dir",
         type=Path,
-        default=REPO_ROOT / "datasets/v2/trials/videos",
+        default=REPO_ROOT / "datasets/trials/videos",
         help="Input directory containing videos (or path to a single video file).",
     )
     p.add_argument(
         "--results-dir",
         type=Path,
-        default=REPO_ROOT / "datasets/v2/trials/results",
+        default=REPO_ROOT / "datasets/trials/results",
         help="Output root directory; each video gets its own subfolder <results-dir>/<video_stem>/.",
     )
     p.add_argument(

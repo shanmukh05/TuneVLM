@@ -11,12 +11,12 @@ model:
   enable_thinking: true
 
 paths:
-  data_root: "datasets/v2"
+  data_root: "datasets"
   modal_data_root: "/vol/tunelm-v2-data"
   hf_dataset_repo: "tensorfiend/code2music-omni"
-  checkpoints_dir: "checkpoints/v2"
+  checkpoints_dir: "checkpoints"
   modal_checkpoints_dir: "/vol/tunelm-v2-data/checkpoints"
-  results_dir: "datasets/v2/eval_results"
+  results_dir: "datasets/eval_results"
   modal_results_dir: "/vol/tunelm-v2-data/eval_results"
   strudel_asset_cache: ".cache/strudel-assets"
   modal_strudel_asset_cache: "/strudel-cache"

@@ -25,7 +25,7 @@ tunevlm data prepare --stage 2a --tier smoke --modal
 tunevlm data prepare --stage 2b --tier smoke --modal
 
 # 2. Inspect samples in the Multimodal Dataset QA Studio
-tunevlm data viewer --data-root datasets/v2 --modal-volume tunelm-v2-data
+tunevlm data viewer --data-root datasets --modal-volume tunelm-v2-data
 
 # 3. Project Gemini 4 Batch costs before Phase B
 tunevlm data costs --dry-run-all --tier mvp --model gemini-4-neon --mode batch

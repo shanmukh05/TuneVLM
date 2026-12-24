@@ -1,4 +1,4 @@
-"""Sync frozen evaluation media and Modal eval run outputs locally into `datasets/v2/` for QA Studio viewing."""
+"""Sync frozen evaluation media and Modal eval run outputs locally into `datasets/` for QA Studio viewing."""
 
 from __future__ import annotations
 

@@ -169,11 +169,11 @@ def _build_base_train_image() -> modal.Image:
             .pip_install("liger-kernel>=0.5.10")
             .run_commands(*_PIPEWIRE_FIX_CMDS)
         )
-        prompts_csv = REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
+        prompts_csv = REPO_ROOT / "datasets" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
         if prompts_csv.is_file():
             img = img.add_local_file(
                 str(prompts_csv),
-                "/app/datasets/v1/audio-benchmarks/musicprefs/prompts.csv",
+                "/app/datasets/audio-benchmarks/musicprefs/prompts.csv",
             )
     return img
 
@@ -211,10 +211,10 @@ def _build_musicprefs_score_image() -> modal.Image:
             .add_local_python_source("tunevlm")
         )
         for rel in (
-            "datasets/v1/audio-benchmarks/musicprefs/prompts.csv",
-            "datasets/v1/audio-benchmarks/fma-pop/mad-10s.npz",
-            "datasets/v1/audio-benchmarks/fma-pop/mad-20s.npz",
-            "results/v1/audio-eval/musicprefs-grpo-step400-10s/metrics.json",
+            "datasets/audio-benchmarks/musicprefs/prompts.csv",
+            "datasets/audio-benchmarks/fma-pop/mad-10s.npz",
+            "datasets/audio-benchmarks/fma-pop/mad-20s.npz",
+            "results/audio-eval/musicprefs-grpo-step400-10s/metrics.json",
         ):
             src = REPO_ROOT / rel
             if src.is_file():
@@ -247,11 +247,11 @@ def _build_vllm_image(base: modal.Image) -> modal.Image:
             img.add_local_dir(str(REPO_ROOT / "configs"), "/app/configs")
             .add_local_python_source("tunevlm")
         )
-        prompts_csv = REPO_ROOT / "datasets" / "v1" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
+        prompts_csv = REPO_ROOT / "datasets" / "audio-benchmarks" / "musicprefs" / "prompts.csv"
         if prompts_csv.is_file():
             img = img.add_local_file(
                 str(prompts_csv),
-                "/app/datasets/v1/audio-benchmarks/musicprefs/prompts.csv",
+                "/app/datasets/audio-benchmarks/musicprefs/prompts.csv",
             )
     return img
 
@@ -758,7 +758,7 @@ def run_musicprefs_score_remote(
     cfg = load_train_config("eval_frozen")
     audio_dir = Path("/vol/tunelm-v2-data/musicprefs/audio") / run_name
     out_dir = Path("/vol/tunelm-v2-data/eval_results") / f"musicprefs_{run_name}"
-    mad_ref = Path("/app/datasets/v1/audio-benchmarks/fma-pop") / f"mad-{int(round(seconds))}s.npz"
+    mad_ref = Path("/app/datasets/audio-benchmarks/fma-pop") / f"mad-{int(round(seconds))}s.npz"
     res = score_musicprefs_leaderboard(
         cfg,
         run_name=run_name,

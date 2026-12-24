@@ -188,7 +188,7 @@ tunevlm data prepare --stage 2b --tier mvp --modal --push-hf
 tunevlm data viewer --hf-repo code2music-omni
 
 # Or launch QA Studio locally with lazy Modal Volume media streaming (useful for in-progress stages)
-tunevlm data viewer --data-root datasets/v2 --modal-volume tunelm-v2-data
+tunevlm data viewer --data-root datasets --modal-volume tunelm-v2-data
 ```
 Inside QA Studio (`http://127.0.0.1:8420`):
 - `--hf-repo code2music-omni` downloads only lightweight metadata (`manifest.parquet`, `*.jsonl`, `cost_ledger.jsonl`) into `.cache/viewer-hf-meta/code2music-omni/` and streams WAVs, images, and 1 FPS video frames directly over authenticated HTTPS (`HF_TOKEN`) with HTTP `Range` / `206` seeking — works even after cleaning up the Modal Volume. Restart the command to pick up newly pushed stages.

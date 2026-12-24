@@ -503,7 +503,7 @@ def _cmd_eval_frozen(args: argparse.Namespace) -> None:
         if rc == 0:
             from tunevlm.eval.sync import sync_eval_run_from_modal
 
-            local_root = Path(args.data_root or "datasets/v2")
+            local_root = Path(args.data_root or "datasets")
             console.print(
                 f"[cyan]Syncing eval_results/{args.run_name} to {local_root}/eval_results/ for QA Studio...[/cyan]"
             )
@@ -616,7 +616,7 @@ def _cmd_eval_musicprefs(args: argparse.Namespace) -> None:
         if rc == 0 and not args.skip_score:
             from tunevlm.eval.sync import sync_eval_run_from_modal
 
-            local_root = Path(args.data_root or "datasets/v2")
+            local_root = Path(args.data_root or "datasets")
             console.print(
                 f"[cyan]Syncing eval_results/musicprefs_{args.run_name} to {local_root}/eval_results/...[/cyan]"
             )
@@ -680,7 +680,7 @@ def _cmd_eval_sync(args: argparse.Namespace) -> None:
     _load_dotenv()
     from tunevlm.eval.sync import render_eval_run_audio, sync_eval_media_to_local, sync_eval_run_from_modal
 
-    local_root = Path(args.data_root or "datasets/v2")
+    local_root = Path(args.data_root or "datasets")
     out: dict = {}
     if args.media:
         out["media_sync"] = sync_eval_media_to_local(
@@ -1005,7 +1005,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     esync = esub.add_parser(
         "sync",
-        help="Download Modal eval results and/or frozen eval media locally into datasets/v2/ for QA Studio",
+        help="Download Modal eval results and/or frozen eval media locally into datasets/ for QA Studio",
     )
     esync.add_argument("--run-name", default=None, help="Specific eval run name to pull (omit or use --all for all)")
     esync.add_argument("--all", action="store_true", help="Download all eval_results/* runs from Modal volume")

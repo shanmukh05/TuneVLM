@@ -276,9 +276,9 @@ Outputs are saved to `/vol/tunelm-v2-data/eval_results/<run_name>/` (`eval_summa
 export PATH="$PWD/.venv/bin:$PATH"
 
 # 0. Local dry-run checks ($0 GPU — validates packed JSONLs & Gemma 4 formatting)
-tunevlm eval frozen --run-name dry_check --data-root datasets/v2 --limit 8 --dry-run
-tunevlm train sft --stage stage2 --data-root datasets/v2 --limit 20 --dry-run
-tunevlm train grpo --data-root datasets/v2 --limit 10 --dry-run
+tunevlm eval frozen --run-name dry_check --data-root datasets --limit 8 --dry-run
+tunevlm train sft --stage stage2 --data-root datasets --limit 20 --dry-run
+tunevlm train grpo --data-root datasets --limit 10 --dry-run
 
 # 1. Zero-shot baseline on frozen 200-sample benchmark
 tunevlm eval frozen --run-name base_gemma4_12b_it --modal

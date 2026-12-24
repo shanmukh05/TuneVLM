@@ -52,8 +52,8 @@ SAMPLE_RATE = 48_000
 MERT_LAYER = 24
 MAUVE_SEED = 25
 
-DEFAULT_PROMPTS_CSV = "datasets/v1/audio-benchmarks/musicprefs/prompts.csv"
-DEFAULT_V1_REFERENCE_METRICS_10S = "results/v1/audio-eval/musicprefs-grpo-step400-10s/metrics.json"
+DEFAULT_PROMPTS_CSV = "datasets/audio-benchmarks/musicprefs/prompts.csv"
+DEFAULT_V1_REFERENCE_METRICS_10S = "results/audio-eval/musicprefs-grpo-step400-10s/metrics.json"
 
 
 def default_v1_baseline_dirs(repo_root: Path, seconds: float) -> dict[str, Path]:

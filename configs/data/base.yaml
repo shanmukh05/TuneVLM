@@ -6,7 +6,7 @@ tier: "mvp"
 
 paths:
   # Local root is only used for local smoke tests; Modal uses /vol/tunelm-v2-data
-  data_root: "datasets/v2"
+  data_root: "datasets"
   modal_data_root: "/vol/tunelm-v2-data"
   strudel_docs: "assets/strudel_llms.txt"
   strudel_teacher_docs: "assets/strudel_llms_teacher.txt"
