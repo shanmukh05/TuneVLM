@@ -462,13 +462,12 @@ def _build_video_metadata_block(record: SampleRecord) -> tuple[str, bool]:
     mood = _fmt_meta(mb.get("mood") or record.extra.get("emotion_label"))
     if mood:
         lines.append(f"- **Mood / Pacing:** {mood}")
+    tempo_feel = _fmt_meta(mb.get("tempo_feel"))
+    if tempo_feel:
+        lines.append(f"- **Visual Pacing / Tempo Feel:** {tempo_feel}")
     instruments = _fmt_meta(mb.get("instruments"))
     if instruments:
         lines.append(f"- **Expected Instruments:** {instruments}")
-    key_hint = _fmt_meta(mb.get("key"))
-    bpm_hint = mb.get("bpm") or record.extra.get("est_bpm")
-    if key_hint or bpm_hint:
-        lines.append(f"- **Key / BPM Hint:** key={key_hint or 'detect from audio'}, bpm~{bpm_hint or 'detect'}")
     mprompt = _fmt_meta(mb.get("music_prompt"))
     if mprompt:
         lines.append(f"- **Soundtrack Brief:** {mprompt}")
@@ -558,7 +557,7 @@ def build_stage_2b_enrich_request(
     cuts_payload = [c.model_dump() for c in record.scene_cuts]
     cuts_json = json.dumps(cuts_payload, indent=2)
     first_cut = cuts_payload[0]["cut_sec"] if cuts_payload else round(record.duration_sec / 3.0, 1)
-    video_metadata_block, has_vis = _build_video_metadata_block(record)
+    video_metadata_block, _ = _build_video_metadata_block(record)
     cpm = float(best.cpm) if best.cpm and best.cpm > 0 else (float(record.extra.get("est_bpm") or 120.0) / 4.0)
     bpm = round(cpm * 4.0, 1)
 
@@ -572,10 +571,8 @@ def build_stage_2b_enrich_request(
         first_cut_sec=first_cut,
         strudel_code=best.strudel_code,
     )
-    # Attach up to 4 fallback keyframes ONLY for clips lacking VLM visual summary (~2% VidMuse)
-    media: list[Path] = []
-    if not has_vis:
-        media.extend(_sample_fallback_keyframes(record, data_root, max_frames=4))
+    # Always attach up to 6 evenly-spaced keyframes so Call-2 <think> is directly grounded in the actual video frames
+    media: list[Path] = _sample_fallback_keyframes(record, data_root, max_frames=6)
     return media, prompt
 
 

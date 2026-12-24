@@ -181,12 +181,13 @@ SECRETS = _build_secrets()
     env=COMMON_ENV,
     secrets=SECRETS,
 )
-def run_cpu_acquire(stage: str, tier: str = "mvp") -> dict:
+def run_cpu_acquire(stage: str, tier: str = "mvp", data_root_subdir: str = "") -> dict:
     """Run CPU-heavy Phase A acquisition (FMA remotezip, Slakh2100, Jamendo, Images, RL pool)."""
     from tunevlm.data.common.config import load_stage_config, resolve_stage_id
 
     sid = resolve_stage_id(stage)
-    cfg = load_stage_config(sid, tier=tier, data_root=Path("/vol/tunelm-v2-data"))
+    root = Path("/vol/tunelm-v2-data") / data_root_subdir if data_root_subdir else Path("/vol/tunelm-v2-data")
+    cfg = load_stage_config(sid, tier=tier, data_root=root)
 
     if sid == "01_text_to_strudel":
         from tunevlm.data.text_to_strudel.pipeline import run_phase_a_real_audio
@@ -223,12 +224,14 @@ def run_gpu_l4_stage(
     tier: str = "mvp",
     refresh_t2m: bool = False,
     t2m_backend: str = "stable_audio_3_medium",
+    data_root_subdir: str = "",
 ) -> dict:
     """Run L4 GPU stages: Demucs, EmbeddingGemma 2 clustering, Open VLM captioning, Stable Audio 3 / ACE-Step 1.5, VidMuse."""
     from tunevlm.data.common.config import load_stage_config, resolve_stage_id
 
     sid = resolve_stage_id(stage)
-    cfg = load_stage_config(sid, tier=tier, data_root=Path("/vol/tunelm-v2-data"))
+    root = Path("/vol/tunelm-v2-data") / data_root_subdir if data_root_subdir else Path("/vol/tunelm-v2-data")
+    cfg = load_stage_config(sid, tier=tier, data_root=root)
 
     if sid == "03_image_to_strudel" and step == "cluster":
         from tunevlm.data.image_to_strudel.cluster import cluster_and_select_images
@@ -519,6 +522,7 @@ def orchestrate_stage_remote(
     t2m_backend: str = "stable_audio_3_medium",
     refresh_t2m: bool = False,
     push_hf: bool = False,
+    data_root_subdir: str = "",
 ) -> dict:
     """Cloud-side orchestrator so multi-step stages run end-to-end on Modal even if your laptop closes."""
     from tunevlm.data.common.config import load_base_config, resolve_stage_id
@@ -529,31 +533,37 @@ def orchestrate_stage_remote(
     auto_tiers = hf_cfg.get("auto_push_on_tiers", ["full"])
     repo_id = str(hf_cfg.get("private_dataset_repo", "code2music-omni"))
 
-    out: dict = {"stage_id": sid, "tier": tier, "t2m_backend": t2m_backend, "steps": {}}
-    print(f"[modal-cloud] Orchestrating {sid} (tier={tier}, t2m_backend={t2m_backend})...")
+    out: dict = {
+        "stage_id": sid,
+        "tier": tier,
+        "t2m_backend": t2m_backend,
+        "data_root_subdir": data_root_subdir,
+        "steps": {},
+    }
+    print(f"[modal-cloud] Orchestrating {sid} (tier={tier}, subdir={data_root_subdir or 'root'}, t2m_backend={t2m_backend})...")
 
     if sid == "01_text_to_strudel":
-        out["steps"]["acquire"] = run_cpu_acquire.remote(sid, tier)
+        out["steps"]["acquire"] = run_cpu_acquire.remote(sid, tier, data_root_subdir)
         if t2m_backend in {"stable_audio_3_medium", "stable_audio_3_small", "ace_step_1_5"}:
-            out["steps"]["t2m"] = run_gpu_l4_stage.remote(sid, "t2m_l4", tier, refresh_t2m, t2m_backend)
+            out["steps"]["t2m"] = run_gpu_l4_stage.remote(sid, "t2m_l4", tier, refresh_t2m, t2m_backend, data_root_subdir)
         else:
             out["steps"]["t2m"] = run_gpu_a100_t2m.remote(sid, tier, t2m_backend, refresh_t2m)
     elif sid == "03_image_to_strudel":
-        out["steps"]["acquire"] = run_cpu_acquire.remote(sid, tier)
-        out["steps"]["cluster"] = run_gpu_l4_stage.remote(sid, "cluster", tier)
-        out["steps"]["caption"] = run_gpu_l4_stage.remote(sid, "caption", tier)
+        out["steps"]["acquire"] = run_cpu_acquire.remote(sid, tier, data_root_subdir)
+        out["steps"]["cluster"] = run_gpu_l4_stage.remote(sid, "cluster", tier, False, t2m_backend, data_root_subdir)
+        out["steps"]["caption"] = run_gpu_l4_stage.remote(sid, "caption", tier, False, t2m_backend, data_root_subdir)
         if t2m_backend in {"stable_audio_3_medium", "stable_audio_3_small", "ace_step_1_5"}:
             out["steps"]["t2m"] = run_gpu_l4_stage.remote(
-                sid, "synthesize_l4", tier, refresh_t2m, t2m_backend
+                sid, "synthesize_l4", tier, refresh_t2m, t2m_backend, data_root_subdir
             )
         else:
             out["steps"]["t2m"] = run_gpu_a100_t2m.remote(sid, tier, t2m_backend, refresh_t2m)
     elif sid == "04_video_to_strudel":
         out["steps"]["video"] = run_gpu_l4_stage.remote(
-            sid, "vidmuse", tier, refresh_t2m, t2m_backend
+            sid, "vidmuse", tier, refresh_t2m, t2m_backend, data_root_subdir
         )
     elif sid == "06_rl_pool":
-        out["steps"]["rl_pool"] = run_cpu_acquire.remote(sid, tier)
+        out["steps"]["rl_pool"] = run_cpu_acquire.remote(sid, tier, data_root_subdir)
     else:
         return out
 
@@ -573,14 +583,15 @@ def prepare_parallel(
     t2m_backend: str = "stable_audio_3_medium",
     refresh_t2m: bool = False,
     push_hf: bool = False,
+    data_root_subdir: str = "",
 ) -> None:
     """Spawn multiple Phase A stages concurrently in the cloud and return immediately (safe to close laptop)."""
     stage_list = [s.strip() for s in stages.split(",") if s.strip()]
     calls = []
     for st in stage_list:
-        fc = orchestrate_stage_remote.spawn(st, tier, t2m_backend, refresh_t2m, push_hf)
+        fc = orchestrate_stage_remote.spawn(st, tier, t2m_backend, refresh_t2m, push_hf, data_root_subdir)
         calls.append((st, fc.object_id))
-        print(f"[modal] Spawned cloud orchestrator for stage={st} (tier={tier}) -> call_id={fc.object_id}")
+        print(f"[modal] Spawned cloud orchestrator for stage={st} (tier={tier}, subdir={data_root_subdir or 'root'}) -> call_id={fc.object_id}")
     print("[modal] All stages spawned in parallel! Monitor at https://modal.com/apps")
 
 
@@ -591,6 +602,7 @@ def prepare_stage(
     t2m_backend: str = "stable_audio_3_medium",
     refresh_t2m: bool = False,
     push_hf: bool = False,
+    data_root_subdir: str = "",
 ) -> None:
     """Local entrypoint dispatching Phase A sample preparation cleanly on Modal."""
     from tunevlm.data.common.config import load_base_config, resolve_stage_id
@@ -603,33 +615,33 @@ def prepare_stage(
 
     print(
         f"[modal] Starting Phase A sample preparation for {sid} "
-        f"(tier={tier}, t2m_backend={t2m_backend})..."
+        f"(tier={tier}, subdir={data_root_subdir or 'root'}, t2m_backend={t2m_backend})..."
     )
     if sid == "01_text_to_strudel":
-        r1 = run_cpu_acquire.remote(sid, tier)
+        r1 = run_cpu_acquire.remote(sid, tier, data_root_subdir)
         print("[modal] Real audio acquired:", r1)
         if t2m_backend in {"stable_audio_3_medium", "stable_audio_3_small", "ace_step_1_5"}:
-            r2 = run_gpu_l4_stage.remote(sid, "t2m_l4", tier, refresh_t2m, t2m_backend)
+            r2 = run_gpu_l4_stage.remote(sid, "t2m_l4", tier, refresh_t2m, t2m_backend, data_root_subdir)
         else:
             r2 = run_gpu_a100_t2m.remote(sid, tier, t2m_backend, refresh_t2m)
         print("[modal] Open T2M supplement synthesized:", r2)
     elif sid == "03_image_to_strudel":
-        r1 = run_cpu_acquire.remote(sid, tier)
+        r1 = run_cpu_acquire.remote(sid, tier, data_root_subdir)
         print("[modal] Candidate images acquired:", r1)
-        r2 = run_gpu_l4_stage.remote(sid, "cluster", tier)
+        r2 = run_gpu_l4_stage.remote(sid, "cluster", tier, False, t2m_backend, data_root_subdir)
         print("[modal] Images clustered:", r2)
-        r3 = run_gpu_l4_stage.remote(sid, "caption", tier)
+        r3 = run_gpu_l4_stage.remote(sid, "caption", tier, False, t2m_backend, data_root_subdir)
         print("[modal] VLM music briefs generated:", r3)
         if t2m_backend in {"stable_audio_3_medium", "stable_audio_3_small", "ace_step_1_5"}:
-            r4 = run_gpu_l4_stage.remote(sid, "synthesize_l4", tier, refresh_t2m, t2m_backend)
+            r4 = run_gpu_l4_stage.remote(sid, "synthesize_l4", tier, refresh_t2m, t2m_backend, data_root_subdir)
         else:
             r4 = run_gpu_a100_t2m.remote(sid, tier, t2m_backend, refresh_t2m)
         print("[modal] 20-40s image audio synthesized:", r4)
     elif sid == "04_video_to_strudel":
-        r1 = run_gpu_l4_stage.remote(sid, "vidmuse", tier, refresh_t2m, t2m_backend)
+        r1 = run_gpu_l4_stage.remote(sid, "vidmuse", tier, refresh_t2m, t2m_backend, data_root_subdir)
         print("[modal] Stage 2B hybrid video clips prepared:", r1)
     elif sid == "06_rl_pool":
-        r1 = run_cpu_acquire.remote(sid, tier)
+        r1 = run_cpu_acquire.remote(sid, tier, data_root_subdir)
         print("[modal] RL pool prepared:", r1)
     else:
         print(f"[modal] Stage {sid} runs directly from verified upstream manifests.")

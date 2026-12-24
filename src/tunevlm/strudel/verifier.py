@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import selectors
 import subprocess
 import tempfile
@@ -68,6 +69,39 @@ class VerificationResult:
             "has_form_modifiers": self.has_form_modifiers,
             "duration_ms": self.duration_ms,
         }
+
+
+_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_TOP_DECL_RE = re.compile(r"(?m)^\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=")
+_STEM_BUILDER_RE = re.compile(r"\b(?:arrange|stack)\s*\(")
+_STEM_SOUND_RE = re.compile(r"\.(?:s|bank|piano)\s*\(")
+_STEM_MIX_RE = re.compile(r"\.(?:gain|orbit)\s*\(")
+
+
+def _find_unused_voice_vars(code: str) -> list[str]:
+    """Detect full instrument stems (e.g. `const bass = arrange(...).s(...)`) never played via `$:` or referenced."""
+    no_comments = _LINE_COMMENT_RE.sub("", _BLOCK_COMMENT_RE.sub("", code))
+    matches = list(_TOP_DECL_RE.finditer(no_comments))
+    unused: list[str] = []
+    for idx, m in enumerate(matches):
+        var_name = m.group(1)
+        body_start = m.end()
+        # Slice until next top-level declaration or `$:` statement
+        next_decl = matches[idx + 1].start() if idx + 1 < len(matches) else len(no_comments)
+        next_play = no_comments.find("$:", body_start)
+        body_end = min(next_decl, next_play) if next_play != -1 else next_decl
+        body = no_comments[body_start:body_end]
+        is_full_stem = bool(
+            _STEM_BUILDER_RE.search(body)
+            or (_STEM_SOUND_RE.search(body) and _STEM_MIX_RE.search(body))
+        )
+        if not is_full_stem:
+            continue
+        occurrences = len(re.findall(rf"\b{re.escape(var_name)}\b", no_comments))
+        if occurrences <= 1:
+            unused.append(var_name)
+    return unused
 
 
 class _OutputLimit(RuntimeError):
@@ -143,6 +177,23 @@ class StrudelVerifier:
                 methods=methods_list,
                 sounds=used_sounds,
                 unknown_sounds=unknown,
+                onset_count=onset_count,
+                has_form_modifiers=form_mods,
+                duration_ms=elapsed_ms,
+            )
+
+        unused_voices = _find_unused_voice_vars(code)
+        if unused_voices:
+            return VerificationResult(
+                valid=False,
+                stage="unused_voice",
+                error_code="UNUSED_VOICE",
+                error="Defined voice variable(s) never played with $: " + ", ".join(unused_voices),
+                normalized_code=parsed.get("normalized_code"),
+                cpm=parsed.get("cpm"),
+                cycles=int(parsed.get("cycles", 0)),
+                methods=methods_list,
+                sounds=used_sounds,
                 onset_count=onset_count,
                 has_form_modifiers=form_mods,
                 duration_ms=elapsed_ms,

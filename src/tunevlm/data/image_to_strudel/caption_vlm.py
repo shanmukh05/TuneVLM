@@ -49,9 +49,7 @@ def caption_selected_images(
             item.music_brief = brief
             item.duration_sec = target_dur
             item.genre_hint = str(brief.get("genre", "instrumental"))
-            item.est_bpm = (
-                float(brief["bpm"]) if isinstance(brief.get("bpm"), (int, float)) else None
-            )
+            item.est_bpm = None
             captioned += 1
             if captioned % 25 == 0:
                 write_manifest_parquet(manifest_path, items)

@@ -8,11 +8,11 @@ description: "Diverse realistic images -> Open VLM music brief -> 20-40s Open T2
 # ==============================================================================
 sample_prep:
   candidate_pool_size:
-    smoke: 60
+    smoke: 160
     mvp: 4000
     full: 14000
   target_pairs:
-    smoke: 10
+    smoke: 30
     mvp: 650
     full: 2300
 
@@ -95,8 +95,8 @@ teacher_gen:
   refine_thinking_level: "low"
   task_prompt_file: "wf_b_image_to_strudel.md"
   refine_prompt_file: "wf_b_refine.md"
-  minimal_prompt_share: 0.40
-  complementary_text_share: 0.60
+  minimal_prompt_share: 0.70
+  complementary_text_share: 0.30
   complementary_style_weights:
     casual_nudge: 0.35
     producer_spec: 0.35

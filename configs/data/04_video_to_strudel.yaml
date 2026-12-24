@@ -8,13 +8,13 @@ description: "60% title-clustered Pexels real-world videos scored with Stable Au
 # ==============================================================================
 sample_prep:
   target_clips:
-    smoke: 10
+    smoke: 20
     mvp: 250
     full: 1000
 
   source_shares:
-    pexels_real: 0.60      # Title/description-clustered Pexels-400k + ITOCJ/pexelvideos -> VLM -> Stable Audio 3 Medium
-    vidmuse_clean: 0.40    # Strictly filtered VidMuse (minimal Demucs change, zero silence holes)
+    pexels_real: 0.50      # Title/description-clustered Pexels-400k + ITOCJ/pexelvideos -> VLM -> Stable Audio 3 Medium
+    vidmuse_clean: 0.50    # Strictly filtered multi-cut VidMuse (minimal Demucs change, zero silence holes)
 
   # --- Source A (60%): Diverse Real-World Pexels Videos ---
   pexels_real:
@@ -65,7 +65,7 @@ sample_prep:
     mvp: "V2M-bench"
     full: "V2M-20k.txt"
   candidate_pool_size:
-    smoke: 30
+    smoke: 60
     mvp: 300
     full: 3500
 
@@ -109,11 +109,12 @@ sample_prep:
 # PHASE B: Gemini Teacher Cut-Aligned Strudel Generation & Refinement
 # ==============================================================================
 teacher_gen:
-  thinking_level: "low"
+  model: "gemini-4-hydrogen"
+  thinking_level: "medium"
   refine_thinking_level: "low"
   task_prompt_file: "wf_c_video_to_strudel.md"
   refine_prompt_file: "wf_c_refine.md"
-  minimal_prompt_share: 0.40
-  director_text_share: 0.60
+  minimal_prompt_share: 0.70
+  director_text_share: 0.30
   max_refinement_loops: 1
   mini_batch_size: 250

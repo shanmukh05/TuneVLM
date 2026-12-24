@@ -56,13 +56,12 @@ def _build_image_metadata_block(record: SampleRecord) -> str:
     mood = _format_list_or_str(mb.get("mood") or record.extra.get("emotion_label"))
     if mood:
         lines.append(f"- **Mood / Emotion:** {mood}")
+    tempo_feel = _format_list_or_str(mb.get("tempo_feel"))
+    if tempo_feel:
+        lines.append(f"- **Visual Pacing / Tempo Feel:** {tempo_feel}")
     instruments = _format_list_or_str(mb.get("instruments"))
     if instruments:
         lines.append(f"- **Expected Instruments:** {instruments}")
-    key_hint = _format_list_or_str(mb.get("key"))
-    bpm_hint = mb.get("bpm") or record.extra.get("est_bpm")
-    if key_hint or bpm_hint:
-        lines.append(f"- **Key / BPM Hint:** key={key_hint or 'detect from audio'}, bpm~{bpm_hint or 'detect'}")
     mprompt = _format_list_or_str(mb.get("music_prompt"))
     if mprompt:
         lines.append(f"- **Audio Synthesis Brief:** {mprompt}")
@@ -147,8 +146,7 @@ def build_stage_2a_enrich_request(
     cfg: dict[str, Any],
     data_root: Path,
 ) -> tuple[list[Path], str]:
-    """Build Call-2 text-only request: Image Metadata + Verified Strudel -> <think> + Complementary Text (ZERO audio)."""
-    del data_root
+    """Build Call-2 multimodal enrich request: Actual Image + Verified Strudel -> Visually-Grounded <think> + Complementary Text (ZERO audio)."""
     tcfg = cfg["teacher_gen"]
     best = record.best_attempt
     assert best and best.strudel_code, f"No verified strudel_code on {record.sample_id}"
@@ -166,7 +164,12 @@ def build_stage_2a_enrich_request(
         strudel_code=best.strudel_code,
         complementary_style=style,
     )
-    return [], prompt
+    media: list[Path] = []
+    if record.image_path:
+        img_file = data_root / record.image_path
+        if img_file.is_file():
+            media.append(img_file)
+    return media, prompt
 
 
 def stage_2a_enrich_schema_and_prefix(cfg: dict[str, Any]) -> tuple[type[WfBEnrichResponse], str]:

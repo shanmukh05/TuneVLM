@@ -106,8 +106,8 @@ def synthesize_image_music(
                         "music_prompt": prompt,
                         "duration_sec": dur,
                         "out_wav": raw_wav,
-                        "bpm": item.est_bpm,
-                        "key": brief.get("key"),
+                        "bpm": None,
+                        "key": None,
                         "seed": 2000 + idx,
                     }
                 )

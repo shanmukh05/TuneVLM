@@ -1,6 +1,8 @@
-### Task — Generate Director's Musical Text & Cut-Aligned Composer Plan (Video-to-Strudel, {duration_sec:.1f}s)
+### Task — Generate Visually-Grounded Cut-Aligned Composer Plan & Director's Musical Text (Video-to-Strudel, {duration_sec:.1f}s)
 
-#### Target Silent Video Scene Context (What the Student Model Watches)
+**Sequential keyframes from the silent video are attached above** — look directly at what happens across the frames!
+
+#### Reference Video Scene Context
 {video_metadata_block}
 
 #### Exact `PySceneDetect` Scene-Cut Timestamps (seconds from 0.0s)
@@ -14,7 +16,9 @@
 ```
 
 Generate strictly valid JSON with:
-1. **`director_text`**: Write a concise, realistic director's brief specifying **ONLY non-visual musical choices & timing cues** matching this score (genre/palette, BPM, instruments, structural cues like *"keep percussion sparse until the {first_cut_sec:.1f}s cut, then bring in full drums and bass"*). **NEVER describe objects, colors, lighting, or scenery already visible in the video.**
-2. **`thinking`** *(120–240 words)*: Write a concrete, forward-looking composer plan strictly from the perspective of a composer scoring the **silent video + cut timestamps**:
-   - Explicitly compute `cps = cpm / 60` and `cut_cycle = round(cut_sec * cps, 2)` for every major scene cut, explaining how section transitions, `.mask()` / `when()` / `arrange()` boundaries lock to the edit rhythm, plus exact key/chords, instrumentation, rhythmic pocket, and EQ/FX/orbit mix matching this Strudel script over {duration_sec:.1f}s.
+1. **`director_text`**: Write a concise, realistic director's brief specifying **ONLY non-visual musical choices & timing cues** matching this score (genre/palette, BPM, instruments, structural cues like *"keep percussion sparse until the {first_cut_sec:.1f}s cut, then bring in full drums and bass"*). **NEVER describe objects, colors, lighting, or scenery already visible in the video inside `director_text`.**
+2. **`thinking`** *(130–240 words)*: Write a concrete, visually-grounded, forward-looking composer plan from the perspective of a composer watching the **attached silent video keyframes + cut timestamps**:
+   - **First 1–2 sentences (Concrete Visual Read):** Explicitly name what is actually happening across the frames (subjects, setting, lighting/colors, camera motion, pacing, and visual energy — NO generic filler!).
+   - **Honest Cut Math & Musical Plan:** Respect `cuts_json` faithfully (if cuts exist, explicitly compute `cps = cpm / 60` and `cut_cycle = round(cut_sec * cps, 2)` for major scene cuts and explain how `arrange()` / `.mask()` / `when()` transitions lock to them; ONLY say it is a continuous uncut shot if `cuts_json` is genuinely `[]`).
+   - Connect the visual energy directly to the exact `setcpm` tempo (~{bpm:.1f} BPM), key/chords, instrumentation, rhythmic pocket, and EQ/FX/orbit mix matching this Strudel script over {duration_sec:.1f}s.
    - Never mention audio, soundtrack, listening, transcribing, a metadata brief, or "the given code".

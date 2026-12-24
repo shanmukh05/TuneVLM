@@ -474,9 +474,7 @@ def prepare_pexels_real_videos(
                 brief["target_duration_sec"] = item.duration_sec
                 item.music_brief = brief
                 item.genre_hint = str(brief.get("genre", "instrumental"))
-                item.est_bpm = (
-                    float(brief["bpm"]) if isinstance(brief.get("bpm"), (int, float)) else None
-                )
+                item.est_bpm = None
                 captioned_now += 1
                 if captioned_now % 25 == 0:
                     _save_ckpt(staged_items)
@@ -541,8 +539,8 @@ def prepare_pexels_real_videos(
                             ),
                             "duration_sec": float(item.duration_sec),
                             "out_wav": raw_wav,
-                            "bpm": item.est_bpm,
-                            "key": brief.get("key"),
+                            "bpm": None,
+                            "key": None,
                             "seed": 4000 + start + offset,
                         }
                     )

@@ -361,7 +361,7 @@ def _parse_json_lenient(text: str) -> dict[str, Any]:
             return json.loads(cleaned[start : end + 1])
         except ValueError:
             pass
-    return {"music_prompt": cleaned, "genre": "instrumental", "bpm": 115, "key": "C minor"}
+    return {"music_prompt": cleaned, "genre": "instrumental"}
 
 
 # ==============================================================================
