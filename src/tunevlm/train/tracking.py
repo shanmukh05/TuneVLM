@@ -107,6 +107,7 @@ def push_checkpoint_to_hf(
             path_in_repo="lora_adapter",
             repo_id=repo_id,
             repo_type="model",
+            ignore_patterns=["README.md"],
             commit_message=f"{commit_message} (LoRA adapter)",
         )
     if summary_file is not None and summary_file.is_file():
