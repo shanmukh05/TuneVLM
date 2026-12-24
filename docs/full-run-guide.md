@@ -50,11 +50,15 @@ mkdir -p datasets/stages/01_text_to_strudel
 modal volume get --force tunelm-v2-data stages/01_text_to_strudel/manifest.parquet datasets/stages/01_text_to_strudel/manifest.parquet
 ```
 
-### Step 2 — Stage 2A (`03_image_to_strudel`: `2,100` realistic image–audio pairs)
-- **Pipeline:** `14,000` images (6 HF sources) → `EmbeddingGemma 2` clustering → `Qwen2.5-VL-7B` (`image_summary` + genre-diverse brief, checkpointed every 25 images) → Batched `Stable Audio 3 Medium` (`bs=4`, checkpointed every 40 tracks) → Demucs (`m/v >= 2.2`) → top 85% Image–Audio alignment.
-- **Est. Time / Cost:** `~12–15 hrs` on `L4` (20h timeout, auto-resumable) · **`~$19` Modal**
+### Step 2 — Stage 2A (`03_image_to_strudel`: `1,500` MVP v2.1 / `2,300` Full realistic image–audio pairs)
+- **Pipeline:** `5,000` (MVP) / `14,000` (Full) images (6 HF sources) → `EmbeddingGemma 2` clustering → **Batched `Qwen2.5-VL-7B`** (`bs=8`, SDPA + OOM fallback, `~2.8s/img`, de-biased `tempo_feel`, checkpointed every ~32 images) → Batched `Stable Audio 3 Medium` (`bs=4`, checkpointed every 40 tracks) → Demucs (`m/v >= 2.2`) → top 85% Image–Audio alignment.
+- **Est. Time / Cost:** `~2.5 hrs` (`mvp`, `1,500` pairs, `~\$2.50` Modal) or `~4 hrs` (`full`, `2,300` pairs, `~\$4.50` Modal) on `L4` (20h timeout, auto-resumable).
 ```bash
-# Recommended detached Modal launch for Stage 2A Full:
+# Recommended detached Modal launch (isolated into v21/ subdir if rebuilding):
+modal run --detach src/tunevlm/modal_apps/data_jobs.py::prepare_parallel \
+  --stages 2a,2b --tier mvp --data-root-subdir v21 --no-push-hf
+
+# Or full-tier single stage:
 modal run --detach src/tunevlm/modal_apps/data_jobs.py::prepare_stage \
   --stage 03_image_to_strudel --tier full --t2m-backend stable_audio_3_medium
 ```
@@ -65,13 +69,11 @@ mkdir -p datasets/stages/03_image_to_strudel
 modal volume get --force tunelm-v2-data stages/03_image_to_strudel/manifest.parquet datasets/stages/03_image_to_strudel/manifest.parquet
 ```
 
-### Step 3 — Stage 2B (`04_video_to_strudel`: `800` clips = `480` Pexels + `320` Strict VidMuse)
+### Step 3 — Stage 2B (`04_video_to_strudel`: `500` MVP v2.1 / `1,000` Full HD Pexels clips)
 - **Pipeline:**
-  - `40%` Strict VidMuse (`V2M-20k.txt` + `./cookies.txt`, Demucs retention `>= 99.5%`, silence holes `<= 15%`, `m/v >= 3.0`, harmonicity `>= 0.30`).
-  - `60%` Diverse Pexels (`Pexels-400k` + `ITOCJ/pexelvideos` text-clustered before download → `Qwen2.5-VL` 6-frame → Batched `Stable Audio 3 Medium` → top 85% Video–Audio alignment).
-- **Est. Time / Cost:** `~8–11 hrs` on `L4` · **`~$14` Modal**
+  - `100%` Diverse HD Pexels (`Pexels-400k` + `ITOCJ/pexelvideos` text-clustered before download → **Batched `Qwen2.5-VL-7B`** 6-frame `bs=4`, `~6.9s/vid`, checkpointed every ~24 clips → Batched `Stable Audio 3 Medium` → top 85% Video–Audio alignment). *(VidMuse `V2M-20k` is disabled by default in v2.1 via `vidmuse_clean: 0.00`.)*
+- **Est. Time / Cost:** `~1.7 hrs` (`mvp`, `500` clips, `~\$2` Modal) or `~3.5 hrs` (`full`, `1,000` clips, `~\$4` Modal) on `L4`.
 ```bash
-# Ensure ./cookies.txt is present for V2M-20k YouTube pulls, then launch detached:
 modal run --detach src/tunevlm/modal_apps/data_jobs.py::prepare_stage \
   --stage 04_video_to_strudel --tier full --t2m-backend stable_audio_3_medium
 ```
@@ -107,12 +109,12 @@ Open `http://127.0.0.1:8420`:
 
 ---
 
-## Part 2 — Phase B: MuScriptor MIDI + Gemini 4 Neon Low (Step 1) + Gemini 3.8 Flash (Step 2) (`~$225` Total API)
+## Part 2 — Phase B: MuScriptor MIDI + Gemini 4 Hydrogen/Neon Low (Step 1) + Visually-Grounded Gemini 3.8 Flash (Step 2)
 
 > **Prerequisite:** Verify `GEMINI_API_KEY` is in `.env.local` and `HF_TOKEN` has accepted gated access to [`MuScriptor/muscriptor-large`](https://huggingface.co/MuScriptor/muscriptor-large). Phase B runs in 3 decoupled steps:
 > 1. **Step 0 (`tunevlm data midi`):** `MuScriptor-large` on Modal `L40S` writes `media/midi/<sample_id>.mid` + aligned Path B v2 `media/midi/<sample_id>.txt` and auto-pushes them to HF `code2music-omni` under `samples/<stage_id>/media/midi/`.
-> 2. **Step 1 (`gemini-4-neon` Low Batch):** Audio + Path B v2 MIDI `.txt` sheet + ~92% cached `strudel_llms.txt` → freeform Strudel JS (+ targeted `r1` `low` repair if needed).
-> 3. **Step 2 (`gemini-3.8-flash` Low Batch):** Verified Strudel JS + metadata → `<think>` + user prompts / director notes (`~$0.0022/track`, 4× cheaper than Neon).
+> 2. **Step 1 (`gemini-4-hydrogen` Low Batch for 2A/2B, `mini_batch_size: 1500/500`; `gemini-4-neon` Low Batch for 1A):** Audio + Path B v2 MIDI `.txt` sheet + warm cached `strudel_llms_teacher.txt` → freeform Strudel JS (+ targeted `r1` `low` repair if needed; `~\$46–\$55` total for `1,500` images + `500` videos).
+> 3. **Step 2 (`gemini-3.8-flash` Low Batch):** Verified Strudel JS + metadata **+ actual image (2A) or up to 6 video keyframes (2B)** → pixel-grounded `<think>` + user prompts / non-visual complementary or director notes (`~\$4.63` total for 2,000 visual samples).
 
 ### Step 6 — Step 0 GPU MIDI Transcription (`$0` API Spend) & Dry-Run Budget Check
 ```bash
@@ -176,7 +178,7 @@ tunevlm data costs
 
 # Open QA Studio to audit lowest-fidelity samples (Sort: Lowest Fidelity) & reject outliers
 tunevlm data viewer --hf-repo code2music-omni
-# (Or locally / against Modal Volume: tunelm data viewer --data-root datasets --modal-volume tunelm-v2-data)
+# (Or locally / against Modal Volume: tunevlm data viewer --data-root datasets --modal-volume tunelm-v2-data)
 ```
 
 ### Step 12 — Stage 07 Audio-Stripped Gemma 4 12B Pack
@@ -185,7 +187,7 @@ Strips all reference audio, drops QA `rejected` rows, verifies zero audio-leak p
 tunevlm data pack --tier full
 ```
 
-### Step 14 — Final Publish to Private HF `code2music-omni` & Optional Modal Cleanup
+### Step 13 — Final Publish to Private HF `code2music-omni` & Optional Modal Cleanup
 ```bash
 # Push final packed/ splits + all strudel/ metadata + cost_ledger.jsonl
 tunevlm data publish --phase packed --message "TuneVLM Full v1.0 (~10k rows)"

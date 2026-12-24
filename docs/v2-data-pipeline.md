@@ -3,11 +3,11 @@
 TuneVLM builds a clean, audio-stripped multimodal dataset (**Text**, **Multi-Turn Edits**, **Image**, **Silent 1 FPS Video**, and **Unlabeled GRPO RL**) for finetuning **[`google/gemma-4-12B`](https://huggingface.co/google/gemma-4-12B)** to compose executable **[Strudel](https://strudel.cc/)** live-coding music.
 
 To keep costs predictable and quality inspectable before spending Gemini API tokens, the pipeline is strictly split into **two decoupled phases**:
-- **Phase A (`tunevlm data prepare`) — Sample Acquisition, Smart Clipping, VLM Grounding & Batched Open Synthesis (\$0 Gemini API spend):** Runs on **Modal** (`L4` GPUs + CPU workers, zero Vast.ai). Acquires and cleans real audio/images/videos, trims dead/noisy intros into bar-aligned **20s–40s** clips, runs `PySceneDetect` + strict `htdemucs` vocal/continuity gating, clusters with [`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2), captions images & videos with [`Qwen/Qwen2.5-VL-7B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct), and synthesizes studio-grade instrumentals in mini-batches (`batch_size=4`) with **[`stabilityai/stable-audio-3-medium`](https://huggingface.co/stabilityai/stable-audio-3-medium)**.
-- **Phase B (`tunevlm data midi` + `tunevlm data generate`) — 3-Step MIDI-Guided Strudel Distillation & Separate Enrichment:** Runs once Phase A samples are verified in the **Dataset QA Studio**:
-  1. **Step 0 — GPU MIDI Transcription (`tunevlm data midi`, `$0` API):** [`MuScriptor/muscriptor-large`](https://huggingface.co/MuScriptor/muscriptor-large) on Modal `L40S` transcribes every WAV to `media/midi/<sample_id>.mid` and runs [`src/tunevlm/data/common/midi_sheet.py`](../src/tunevlm/data/common/midi_sheet.py) to save the phase-aligned **Path B v2** duration (`@n`) & audio-accent guide `media/midi/<sample_id>.txt`, auto-pushing both to HF `code2music-omni`.
-  2. **Step 1 — Freeform Strudel Generation (`gemini-4-neon`, `low` Batch):** Receives the attached audio + Path B v2 MIDI `.txt` sheet + ~92% cached [`assets/strudel_llms.txt`](../assets/strudel_llms.txt) and outputs clean executable Strudel JS (with optional `r1` repair at `low` thinking if needed).
-  3. **Step 2 — Separate Enrichment (`gemini-3.8-flash`, `low` Batch, 4× cheaper than Neon):** Receives verified Strudel JS + metadata (no `strudel_llms.txt`) and writes composer `<think>` reasoning + diverse user prompts / complementary / director text (`~$225` total API for 5,300 audio tracks + 1,200 edits in Batch).
+- **Phase A (`tunevlm data prepare`) — Sample Acquisition, Smart Clipping, VLM Grounding & Batched Open Synthesis (\$0 Gemini API spend):** Runs on **Modal** (`L4` GPUs + CPU workers, zero Vast.ai). Acquires and cleans real audio/images/videos, trims dead/noisy intros into bar-aligned **20s–40s** clips, runs `PySceneDetect` + strict `htdemucs` vocal/continuity gating, clusters with [`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2), captions images & videos in batches (`bs=8` images / `bs=4` videos, SDPA + OOM fallback, de-biased `tempo_feel` without hardcoded BPM/key) with [`Qwen/Qwen2.5-VL-7B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct), and synthesizes studio-grade instrumentals in mini-batches (`batch_size=4`) with **[`stabilityai/stable-audio-3-medium`](https://huggingface.co/stabilityai/stable-audio-3-medium)**.
+- **Phase B (`tunevlm data midi` + `tunevlm data generate`) — 3-Step MIDI-Guided Strudel Distillation & Visually-Grounded Enrichment:** Runs once Phase A samples are verified in the **Dataset QA Studio**:
+  1. **Step 0 — GPU MIDI Transcription (`tunevlm data midi`, `\$0` API):** [`MuScriptor/muscriptor-large`](https://huggingface.co/MuScriptor/muscriptor-large) on Modal `L40S` transcribes every WAV to `media/midi/<sample_id>.mid` and runs [`src/tunevlm/data/common/midi_sheet.py`](../src/tunevlm/data/common/midi_sheet.py) to save the phase-aligned **Path B v2** duration (`@n`) & audio-accent guide `media/midi/<sample_id>.txt`, auto-pushing both to HF `code2music-omni`.
+  2. **Step 1 — Freeform Strudel Generation (`gemini-4-hydrogen` / `gemini-4-neon`, `low` Batch):** Receives the attached audio + Path B v2 MIDI `.txt` sheet + warm full-stage cached [`assets/strudel_llms_teacher.txt`](../assets/strudel_llms_teacher.txt) and outputs clean executable Strudel JS (verified via Acorn AST, `@strudel/*` runtime, static `UNUSED_VOICE` dead-stem check, and offline Superdough WAV rendering, with optional `r1` repair at `low` thinking if needed).
+  3. **Step 2 — Visually-Grounded Enrichment (`gemini-3.8-flash`, `low` Batch, 4× cheaper):** Receives verified Strudel JS + metadata **plus the actual image (100% of Stage 2A) or up to 6 evenly-spaced video keyframes (100% of Stage 2B)** — never `strudel_llms.txt` — and writes concrete pixel-grounded `<think>` reasoning + diverse user prompts / non-visual complementary or director text (`~\$4.63` total for 2,000 visual samples in Batch).
 
 > **Interactive Draw.io Visuals:** Every diagram below is saved as a standard **`.drawio.svg`** file inside [`docs/diagrams/`](diagrams/) — it renders natively in GitHub/Markdown preview **and** opens directly in [app.diagrams.net](https://app.diagrams.net/) or the VS Code Draw.io extension for editing.
 >
@@ -102,11 +102,11 @@ tunevlm data prepare --stage 1a --tier full --modal   # auto-pushes samples/01_t
 
 ---
 
-### Stage 2A (`03_image_to_strudel`) — Realistic Photography + VLM + Batched SA3 Medium
+### Stage 2A (`03_image_to_strudel`) — Realistic Photography + Batched VLM + SA3 Medium
 
 ![Stage 2A Image-to-Strudel Workflow](diagrams/02_stage_2a_image.drawio.svg)
 
-- **Config:** [`03_image_to_strudel.yaml`](../configs/data/03_image_to_strudel.yaml) — **Smoke: 10 · MVP: 600 · Full: 2,100 pairs**
+- **Config:** [`03_image_to_strudel.yaml`](../configs/data/03_image_to_strudel.yaml) — **Smoke: 30 · MVP (v2.1): 1,500 · Full: 2,300 pairs**
 - **95% Realistic Photography + 5% Optional Art (6 HF Sources):**
   - `15%` [`1aurent/unsplash-lite`](https://huggingface.co/datasets/1aurent/unsplash-lite)
   - `15%` [`opendiffusionai/pexels-janpf-sharp`](https://huggingface.co/datasets/opendiffusionai/pexels-janpf-sharp)
@@ -114,37 +114,33 @@ tunevlm data prepare --stage 1a --tier full --modal   # auto-pushes samples/01_t
   - `20%` [`detection-datasets/coco`](https://huggingface.co/datasets/detection-datasets/coco) (candid everyday photos)
   - `20%` [`Woleek/EmoSet-118K`](https://huggingface.co/datasets/Woleek/EmoSet-118K) (8 visual emotion buckets)
   - `5%` [`huggan/wikiart`](https://huggingface.co/datasets/huggan/wikiart)
-- **GPU Pipeline on Modal `L4`:**
-  1. Laplacian sharpness (`>= 35.0`) + aspect filter (`0.4–2.5`) + compact `512px` JPEG export.
+- **GPU Pipeline on Modal `L4` (v2.1):**
+  1. Laplacian sharpness (`>= 35.0`) + aspect filter (`0.4–2.5`) + compact `512px` JPEG export (reuses existing `_candidates/` manifest on resume).
   2. [`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2) stratified diversity clustering (`150` clusters, `min_dedup_dist: 0.08`).
-  3. [`Qwen/Qwen2.5-VL-7B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct) with [`vlm_image_to_music_brief.md`](../prompts/vlm_image_to_music_brief.md) — emits **`image_summary` first** (forcing visual grounding) before choosing a diverse genre, BPM, key, instruments, and natural-language `music_prompt`.
-  4. Batched **`Stable Audio 3 Medium`** (`batch_size=4`, `~3.58s/track`) + strict `htdemucs` zero-vocal gate (`m/v >= 2.2`).
-  5. Cross-modal `EmbeddingGemma 2` image–audio alignment filter (drops bottom `15%`; smoke verified `0.722–0.795` sim and `10` distinct genres across `10` photos).
+  3. **Batched** [`Qwen/Qwen2.5-VL-7B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct) (`batch_size=8`, left-padding + SDPA + OOM fallback, **`~2.8s/img`**, 5.6× faster than unbatched) with [`vlm_image_to_music_brief.md`](../prompts/vlm_image_to_music_brief.md) — emits **`image_summary` first** and qualitative `tempo_feel` (deliberately omitting numeric `bpm`/`key` examples to prevent template anchoring) before writing `music_prompt`.
+  4. Batched **`Stable Audio 3 Medium`** (`batch_size=4`, `~3.58s/track`, driven cleanly by natural-language `music_prompt` without forced BPM/key) + strict `htdemucs` zero-vocal gate (`m/v >= 2.2`).
+  5. Cross-modal `EmbeddingGemma 2` image–audio alignment filter (drops bottom `15%`).
+- **Phase B (v2.1):** Call-1 uses `gemini-4-hydrogen` (`thinking_level: "low"`, `mini_batch_size: 1500` for warm single-batch caching); Call-2 (`gemini-3.8-flash`) **attaches the actual image** for pixel-grounded `<think>` traces; packing uses **`70%` minimal visual prompts / `30%` non-visual complementary specs**.
 
 ```bash
 tunevlm data prepare --stage 2a --tier smoke --modal
-tunevlm data prepare --stage 2a --tier full --modal   # auto-pushes samples/03_image_to_strudel/ to code2music-omni
+modal run --detach src/tunevlm/modal_apps/data_jobs.py::prepare_parallel \
+  --stages 2a,2b --tier mvp --data-root-subdir v21 --no-push-hf
 ```
 
 ---
 
-### Stage 2B (`04_video_to_strudel`) — Hybrid 60% Diverse Pexels + 40% Strict VidMuse
+### Stage 2B (`04_video_to_strudel`) — 100% Diverse HD Pexels (v2.1; Optional VidMuse)
 
 ![Stage 2B Hybrid Video-to-Strudel Workflow](diagrams/03_stage_2b_video.drawio.svg)
 
-- **Config:** [`04_video_to_strudel.yaml`](../configs/data/04_video_to_strudel.yaml) — **Smoke: 10 · MVP: 200 · Full: 800 clips**
-- **60% Diverse Real-World Pexels Videos ([`acquire_pexels.py`](../src/tunevlm/data/video_to_strudel/acquire_pexels.py)):**
+- **Config:** [`04_video_to_strudel.yaml`](../configs/data/04_video_to_strudel.yaml) — **Smoke: 20 · MVP (v2.1): 500 · Full: 1,000 clips**
+- **100% Diverse Real-World HD Pexels Videos (`source_shares: pexels_real=1.00, vidmuse_clean=0.00`, [`acquire_pexels.py`](../src/tunevlm/data/video_to_strudel/acquire_pexels.py)):**
+  - *(VidMuse `V2M-20k` support remains available via `vidmuse_clean > 0`, but v2.1 disables it in favor of cleaner HD Pexels visuals and studio-clean SA3 audio.)*
   - Streams `20s–65s` SFW metadata from **`60%` [`jovianzm/Pexels-400k`](https://huggingface.co/datasets/jovianzm/Pexels-400k)** + **`40%` [`ITOCJ/pexelvideos`](https://huggingface.co/datasets/ITOCJ/pexelvideos)**, deduplicates by Pexels `video_id`, and **clusters cleaned `title + description` via `EmbeddingGemma 2` (`mode="text"`) BEFORE downloading any MP4s** so every scenario is distinct.
   - Downloads only selected MP4s from `pexels.com/download/video/<id>`, runs `PySceneDetect` + extracts 1 FPS `512px` frames, prunes raw MP4s immediately.
-  - Captions 6 sequential keyframes + scenario text + cut list via `Qwen2.5-VL-7B` ([`vlm_video_to_music_brief.md`](../prompts/vlm_video_to_music_brief.md)) → synthesizes studio-grade instrumentals with batched **`Stable Audio 3 Medium`** (`bs=4`, `~4.7s/track`) → syncs audio length 1:1 with 1 FPS frames → drops bottom 15% on `EmbeddingGemma 2` Video–Audio similarity.
-- **40% Strictly Filtered VidMuse ([`video_to_strudel/pipeline.py`](../src/tunevlm/data/video_to_strudel/pipeline.py)):**
-  - Pulls [`HKUSTAudio/VidMuse-V2M-Dataset`](https://huggingface.co/datasets/HKUSTAudio/VidMuse-V2M-Dataset) (`V2M-bench` MP4+WAV pairs on HF for `smoke`/`mvp`; `V2M-20k` + cookies for `full`).
-  - **Strict Low-Demucs-Change & Continuity Gate** (rejects noisy dialogue/explosion trailers that sound hollow after Demucs):
-    - `clean_energy_retention >= 0.995` (`< 0.5%` RMS removed by Demucs — virtually zero dialogue/voiceover change)
-    - `music_to_vocal_ratio >= 3.0` (smoke verified **`35.8–869.2`**)
-    - `quiet_frame_fraction <= 0.15` (rejects trailer dialogue/silence holes; smoke verified **`3.6%–12.1%`**)
-    - `harmonic_ratio >= 0.30` via `librosa.effects.hpss` (rejects SFX-only trailers)
-  - [`smart_clip.py`](../src/tunevlm/data/video_to_strudel/smart_clip.py) snaps BOTH clip edges onto real `PySceneDetect` cuts (`20–40s`, `2–10` internal cuts), extracts 1 FPS frames, and clusters via `EmbeddingGemma 2`.
+  - Captions 6 sequential keyframes + scenario text + cut list via **batched** `Qwen2.5-VL-7B` (`batch_size=4`, **`~6.9s/vid`**, 2.3× faster, using [`vlm_video_to_music_brief.md`](../prompts/vlm_video_to_music_brief.md) with qualitative `tempo_feel` and no hardcoded BPM/key) → synthesizes studio-grade instrumentals with batched **`Stable Audio 3 Medium`** (`bs=4`, `~4.7s/track`) → syncs audio length 1:1 with 1 FPS frames → drops bottom 15% on `EmbeddingGemma 2` Video–Audio similarity.
+- **Phase B (v2.1):** Call-1 uses `gemini-4-hydrogen` (`thinking_level: "low"`, `mini_batch_size: 500`); Call-2 (`gemini-3.8-flash`) **attaches up to 6 evenly-spaced video keyframes** so `<think>` explicitly names visual transitions and honest cut math (banning internal terms like `cuts_json` / `scene cut detector` via `guardrails.py`); packing uses **`70%` minimal visual prompts / `30%` non-visual director specs**.
 
 ```bash
 tunevlm data prepare --stage 2b --tier smoke --modal
@@ -157,9 +153,10 @@ tunevlm data prepare --stage 2b --tier full --modal   # auto-pushes samples/04_v
 
 - **Stage 3A ([`06_rl_pool.yaml`](../configs/data/06_rl_pool.yaml)) — Smoke: 15 · MVP: 400 · Full: 1,500:** Unlabeled GRPO RL pool (`50%` disjoint [Song Describer](https://github.com/mulab-mir/song-describer-dataset) text prompts + `30%` held-out 2A images + `20%` held-out 2B silent videos), guaranteed zero `artist_id`/`seed_id` overlap with SFT.
 - **Phase B Audio-Feedback Refinement Engine:**
-  - Every rendered Strudel WAV is scored across **Audio Health** (`rms_dbfs`, `peak_dbfs`, `clip_ratio`, `silence_ratio`), **Tempo/Groove** (`bpm_error_pct <= 5%`, `onset_env_corr`), **Arrangement Arc** (`energy_env_corr`), **Harmony** (`chroma_cosine >= 0.55`), **Spectral Balance** (`band_energy_l1_db`), **Video Cut Sync** (`cut_onset_delta_ms <= 250ms`), optional GPU **Neural Scorers** (`LAION-CLAP`, [`m-a-p/MERT-v1-330M`](https://huggingface.co/m-a-p/MERT-v1-330M), `Audiobox Aesthetics`), and **Zero-Audio-Leak** regex guardrails.
-  - Any sample below `composite >= 0.65` automatically loops back to Gemini 4 with **BOTH original WAV + rendered Strudel WAV + structured diagnostics** for up to `max_refinement_loops` (`2`) fixes.
-- **Stage 07 Student Packing ([`07_pack_splits.yaml`](../configs/data/07_pack_splits.yaml)):** Strips all reference audio, drops QA Studio `rejected` rows, verifies zero `artist_id`/`seed_id` leakage across splits, mixes `40%` Stage 1 replay into Stage 2, and writes `train_sft_stage1.jsonl`, `train_sft_stage2.jsonl`, `rl_pool_stage3.jsonl`, and `eval_frozen.jsonl` (150 balanced samples).
+  - Every generated script first passes pure-Node AST + `@strudel/*` runtime verification and a static **`UNUSED_VOICE`** dead-stem check (`src/tunevlm/strudel/verifier.py`, ensuring every defined musical voice variable is actually played via `$:` or `stack(...)`).
+  - Every rendered Strudel WAV is scored across **Audio Health** (`rms_dbfs`, `peak_dbfs`, `clip_ratio`, `silence_ratio`), **Tempo/Groove** (`bpm_error_pct <= 5%`, `onset_env_corr`), **Arrangement Arc** (`energy_env_corr`), **Harmony** (`chroma_cosine >= 0.55`), **Spectral Balance** (`band_energy_l1_db`), **Video Cut Sync** (`cut_onset_delta_ms <= 250ms`), optional GPU **Neural Scorers** (`LAION-CLAP`, [`m-a-p/MERT-v1-330M`](https://huggingface.co/m-a-p/MERT-v1-330M), `Audiobox Aesthetics`), and **Zero-Audio-Leak / Visual-Hygiene** regex guardrails.
+  - Any sample below `composite >= 0.60` automatically loops back with **BOTH original WAV + rendered Strudel WAV + structured diagnostics** for targeted repair (`max_refinement_loops: 1`).
+- **Stage 07 Student Packing ([`07_pack_splits.yaml`](../configs/data/07_pack_splits.yaml)):** Strips all reference audio, drops QA Studio `rejected` rows, verifies zero `artist_id`/`seed_id` leakage across splits, mixes `40%` Stage 1 replay into Stage 2, and writes `train_sft_stage1.jsonl`, `train_sft_stage2.jsonl`, `rl_pool_stage3.jsonl`, and `eval_frozen.jsonl` (`200` balanced samples).
 
 ---
 

@@ -18,19 +18,20 @@ TuneVLM trains one continuous capability ladder across **three sequential post-t
 
 | File | Role |
 | :--- | :--- |
-| [`configs/train/base.yaml`](../configs/train/base.yaml) | Shared `google/gemma-4-12B-it`, bf16 LoRA (`r=32, alpha=64`), student system prompt, video settings (`prefer_mp4: true, max_frames: 24`), Modal GPU & volume config. |
+| [`configs/train/base.yaml`](../configs/train/base.yaml) | Shared `google/gemma-4-12B-it`, bf16 LoRA (`r=32, alpha=64`), `use_liger_kernel: true`, visually-grounded student system prompt, 1 FPS JPEG video frames (`prefer_mp4: false, max_frames: 24`), `max_new_tokens: 16384`, Modal GPU & volume config. |
 | [`configs/train/sft_stage1.yaml`](../configs/train/sft_stage1.yaml) | Stage 1 Text + 4-Turn Edits SFT hyperparameters (`eff_batch=32`, `lr=2e-4`, `max_seq_len=4096`). |
-| [`configs/train/sft_stage2.yaml`](../configs/train/sft_stage2.yaml) | Stage 2 Multimodal SFT hyperparameters (`eff_batch=16`, `lr=1e-4`, `max_seq_len=6144`, `merge_on_complete=true`). |
-| [`configs/train/grpo_stage3.yaml`](../configs/train/grpo_stage3.yaml) | Stage 3 Audio-Reward GRPO hyperparameters, modality reward weights, 6-frame video sim, and CPU reward offloading. |
-| [`configs/train/eval_frozen.yaml`](../configs/train/eval_frozen.yaml) | 200-sample frozen benchmark evaluation settings. |
+| [`configs/train/sft_stage2.yaml`](../configs/train/sft_stage2.yaml) | Stage 2 Multimodal SFT hyperparameters (`eff_batch=16`, `lr=1e-4`, `max_seq_len=8192`, `merge_on_complete=true`). |
+| [`configs/train/grpo_stage3.yaml`](../configs/train/grpo_stage3.yaml) | Stage 3 Audio-Reward GRPO (`2× H100` w/ TRL vLLM server on GPU 0, `max_steps=200`, `G=6`, `num_iterations=2`, `lr=2.5e-5`, `beta=0.01`, `8` video prompt keyframes, `6` reward keyframes, `75s` render timeout). |
+| [`configs/train/eval_frozen.yaml`](../configs/train/eval_frozen.yaml) | 200-sample frozen benchmark evaluation settings (`16,384` token cap, vLLM fast serving). |
 | [`src/tunevlm/train/config.py`](../src/tunevlm/train/config.py) | Deep-merges `base.yaml` + stage YAML and auto-resolves local vs. Modal `/vol/tunelm-v2-data` paths. |
 | [`src/tunevlm/train/formatting.py`](../src/tunevlm/train/formatting.py) | Single source of truth for media resolution, Gemma 4 chat formatting (`thinking` → `reasoning_content`), `<|channel>thought...<channel|>` parsing, and `Gemma4MultimodalCollator`. |
-| [`src/tunevlm/train/sft.py`](../src/tunevlm/train/sft.py) | Unified Stage 1 & 2 SFT trainer (`AutoModelForMultimodalLM` + PEFT LoRA + auto-checkpoint resume + `merge_lora_adapter()`). |
+| [`src/tunevlm/train/sft.py`](../src/tunevlm/train/sft.py) | Unified Stage 1 & 2 SFT trainer (`AutoModelForMultimodalLM` + Liger fused cross-entropy + PEFT LoRA + auto-checkpoint resume + `merge_lora_adapter()`). |
 | [`src/tunevlm/train/rewards.py`](../src/tunevlm/train/rewards.py) | Two-phase GRPO reward engine (parallel CPU Node Superdough rendering → sequential main-thread VRAM-safe GPU neural scoring). |
-| [`src/tunevlm/train/grpo.py`](../src/tunevlm/train/grpo.py) | Stage 3 `trl.GRPOTrainer` wrapper using a map-style Python dataset (zero PyArrow schema conflicts across mixed modalities). |
-| [`src/tunevlm/eval/frozen_eval.py`](../src/tunevlm/eval/frozen_eval.py) | Evaluates any base, LoRA, or merged checkpoint on `packed/eval_frozen.jsonl` vs. `eval_frozen_references.jsonl`. |
-| [`src/tunevlm/modal_apps/train_jobs.py`](../src/tunevlm/modal_apps/train_jobs.py) | Modal GPU container (`CUDA 12.6 + Python 3.12 + Node 22 + Superdough + transformers>=5.10 + trl + peft`) and remote entrypoints. |
-| [`src/tunevlm/cli.py`](../src/tunevlm/cli.py) | Unified CLI: `tunevlm train {sft,merge,grpo}` and `tunevlm eval frozen`. |
+| [`src/tunevlm/train/grpo.py`](../src/tunevlm/train/grpo.py) | Stage 3 `trl.GRPOTrainer` wrapper with TRL vLLM server rollout offloading and map-style mixed-modality dataset. |
+| [`src/tunevlm/eval/`](../src/tunevlm/eval/) | Dual benchmark harness: [`frozen_eval.py`](../src/tunevlm/eval/frozen_eval.py), [`musicprefs_eval.py`](../src/tunevlm/eval/musicprefs_eval.py), [`vllm_engine.py`](../src/tunevlm/eval/vllm_engine.py), [`provider_eval.py`](../src/tunevlm/eval/provider_eval.py), and [`sync.py`](../src/tunevlm/eval/sync.py) (Modal download + local MP3 audio render for QA Studio). |
+| [`scripts/run_trials.py`](../scripts/run_trials.py) & [`scripts/score_videos.py`](../scripts/score_videos.py) | Real-world multimodal trial runners for testing unseen text prompts, images, and silent videos (MP3 + muxed scored MP4). |
+| [`src/tunevlm/modal_apps/train_jobs.py`](../src/tunevlm/modal_apps/train_jobs.py) | Modal GPU container (`CUDA 12.6 + Python 3.12 + Node 22 + Superdough + transformers>=5.10 + trl + vllm + peft`), remote SFT/GRPO/eval/trial entrypoints, and CPU-only `push_hub`. |
+| [`src/tunevlm/cli.py`](../src/tunevlm/cli.py) | Unified CLI: `tunevlm train {sft,merge,grpo}` and `tunevlm eval {frozen,musicprefs,sync}`. |
 
 ---
 
@@ -95,7 +96,7 @@ Every media path inside `packed/*.jsonl` uses canonical `samples/<stage_id>/medi
 
 **Critical Gemma 4 Template Invariants (verified live against `google/gemma-4-12B-it/chat_template.jinja`):**
 1. **`thinking` → `reasoning_content`:** Gemma 4's official template checks `message.get('reasoning') or message.get('reasoning_content')` — it ignores a field named `thinking`. [`example_to_gemma4_messages()`](../src/tunevlm/train/formatting.py) maps `thinking` → `reasoning_content`, producing exact `<|channel>thought\n{thinking}\n<channel|>{strudel_code}<turn|>\n` blocks.
-2. **Native Video with Frame Fallback:** When `prefer_mp4: true` (default), Stage 2B/3A clips are passed as `{"type": "video", "video": "/path/to/clip.mp4"}` so `Gemma4UnifiedVideoProcessor` natively decodes up to `24` uniform frames. If `.mp4` is unavailable, it automatically falls back to uniformly sampled PIL frames from `video_frames`.
+2. **Pre-Extracted 1 FPS Video Frames (`prefer_mp4: false`):** Stage 2/3 and frozen eval load up to `24` uniformly sampled 1 FPS RGB JPEG frames directly (with explicit `fps=1.0` metadata), avoiding `torchcodec` overhead and keeping SFT/vLLM decoding deterministic; during Stage 3 GRPO rollouts via TRL vLLM server, `8` evenly-spaced keyframes are passed as multi-image blocks.
 3. **Output Parsing (`parse_gemma4_output`):** Decodes generated tokens (`skip_special_tokens=False`), splits `<|channel>thought\n(.*?)<channel|>(.*)`, strips trailing `<turn|>`/`<eos>` and optional markdown JS fences, returning clean `(thinking, strudel_code)`.
 
 ### 3.3 Exact Input / Output Examples by Modality
@@ -127,9 +128,9 @@ Every media path inside `packed/*.jsonl` uses canonical `samples/<stage_id>/medi
   - `<|channel>thought\n{diagnosis & surgical edit plan}\n<channel|>{fixed v2_code}<turn|>`
 
 #### C. Stage 2A — Image-to-Strudel & Stage 2B — Silent Video-to-Strudel
-- **Image User Turn:** `[{"type": "image", "image": ".../2a_coco_candid_10040.jpg"}, {"type": "text", "text": "<40% minimal OR 60% non-visual complementary spec>"}]` → renders `<|image|>` before text.
-- **Video User Turn:** `[{"type": "video", "video": ".../2b_px_10034014.mp4"}, {"type": "text", "text": "21.0s clip, scene cuts at [5.4s, 12.1s]. <40% minimal OR 60% non-visual director spec>"}]` → renders `<|video|>` before text.
-- **Target Output:** Composer `<|channel>thought>` translating visual mood, lighting, and exact `cut_cycle = cut_sec * cps` boundaries into cut-aligned `arrange()`/`.mask()` Strudel JS (zero audio-leak wording).
+- **Image User Turn:** `[{"type": "image", "image": ".../2a_coco_candid_10040.jpg"}, {"type": "text", "text": "<70% minimal (v2.1; 40% in v2.0) OR 30% non-visual complementary spec>"}]` → renders `<|image|>` before text.
+- **Video User Turn:** `[{"type": "video", "video": ".../2b_px_10034014.mp4"}, {"type": "text", "text": "21.0s clip, scene cuts at [5.4s, 12.1s]. <70% minimal (v2.1; 40% in v2.0) OR 30% non-visual director spec>"}]` → renders `<|video|>` before text.
+- **Target Output:** Composer `<|channel>thought>` concretely naming observed visual subjects, lighting, motion, and exact `cut_cycle = cut_sec * cps` boundaries before mapping them into cut-aligned `arrange()`/`.mask()` Strudel JS (zero audio-leak wording, every voice played via `$:`).
 
 ### 3.4 Strict Final-Assistant-Turn Loss Masking
 
@@ -160,7 +161,7 @@ where $\theta$ denotes the LoRA parameters $(A, B)$ and $\mathcal{V}_i$ denotes 
 | **Micro-Batch × Grad Accum** | `2 × 16 = 32` effective batch | `1 × 16 = 16` effective batch *(1 prevents mixed-video VRAM spikes)* |
 | **Epochs / Approx. Steps** | `2.0` epochs (~`392` opt steps) | `2.0` epochs (~`570` opt steps) |
 | **Learning Rate & Schedule** | `2.0e-4`, cosine decay, `5%` linear warmup | `1.0e-4`, cosine decay, `5%` linear warmup |
-| **Max Sequence Length** | `4,096` tokens | `6,144` tokens *(accommodates ~1,680 visual tokens + code)* |
+| **Max Sequence Length** | `4,096` tokens | `8,192` tokens *(accommodates ~1,680 visual tokens + code)* |
 | **Gradient Checkpointing** | Enabled (`use_reentrant=False`) | Enabled (`use_reentrant=False`) |
 | **Checkpointing & Resume** | Save every `100` steps (`keep 3`), auto-resumes latest `checkpoint-*` | Save every `100` steps (`keep 3`), auto-merges into `merged_model/` |
 | **Hardware (Modal)** | `1× H100` (`~1.0 hr`, `~$4–$5`) | `1× H100` (`~1.6 hr`, `~$6–$9`) |
@@ -185,7 +186,7 @@ For a prompt $q$ (text, image, or video) and a group of $G = 6$ sampled completi
 1. **Group-Relative Advantage (critic-free baseline):**
    $$\hat{A}_i = \frac{R_i - \operatorname{mean}(R_1, \dots, R_G)}{\operatorname{std}(R_1, \dots, R_G) + \varepsilon}$$
 
-2. **Clipped Surrogate Objective with KL Regularization ($\beta = 0.04$):**
+2. **Clipped Surrogate Objective with KL Regularization ($\beta = 0.01$):**
    $$\mathcal{L}_{\text{GRPO}}(\theta) = -\frac{1}{G} \sum_{i=1}^{G} \frac{1}{|o_i|} \sum_{t=1}^{|o_i|} \left[ \min\!\left(r_{i,t}(\theta)\,\hat{A}_i,\; \operatorname{clip}\!\big(r_{i,t}(\theta),\, 1-\epsilon,\, 1+\epsilon\big)\,\hat{A}_i\right) - \beta\, D_{\text{KL}}\!\left(\pi_\theta \,\|\, \pi_{\text{ref}}\right)_{i,t} \right]$$
    where the importance ratio and unbiased Schulman KL estimator are:
    $$r_{i,t}(\theta) = \frac{\pi_\theta(o_{i,t} \mid q, o_{i,<t})}{\pi_{\theta_{\text{old}}}(o_{i,t} \mid q, o_{i,<t})}, \qquad D_{\text{KL}}(\pi_\theta \| \pi_{\text{ref}})_{i,t} = \frac{\pi_{\text{ref}}(o_{i,t} \mid \cdot)}{\pi_\theta(o_{i,t} \mid \cdot)} - \log \frac{\pi_{\text{ref}}(o_{i,t} \mid \cdot)}{\pi_\theta(o_{i,t} \mid \cdot)} - 1$$
@@ -193,7 +194,7 @@ For a prompt $q$ (text, image, or video) and a group of $G = 6$ sampled completi
 ### 5.3 Composite Audio & Multimodal Reward Formula (`rewards.py`)
 
 #### Hard Gates (Short-Circuit Before Neural Scoring)
-- Empty Strudel code, JS/AST syntax error, unknown sound/bank, render timeout (`>45s`), or any audio-leak regex hit in `<|channel>thought>` → **$R = 0.0$**.
+- **Empty Strudel code, JS/AST syntax error, unknown sound/bank, static `UNUSED_VOICE` dead-stem error, render timeout (`>75s`), or any audio-leak regex hit in `<|channel>thought>`** → **$R = 0.0$**.
 - Compiles & renders WAV, but fails audio health (`rms < -38 dBFS`, `peak > -0.05 dBFS`, or `silence_ratio > 0.30`) → **$R = 0.05$** *(tiny gradient nudge above hard crashes)*.
 
 #### Normalized Component Scores (all clamped to $[0, 1]$)
@@ -225,7 +226,7 @@ where $\gamma_{\text{think}} = 1.0$ if a non-empty `<|channel>thought>` block wa
 - **Fail-fast warmup (`reward_fn.warmup()`):** Loads CLAP, Audiobox Aesthetics, and `EmbeddingGemma-2 (mode="all")` before step 0 and raises immediately if any scorer fails (never silently flattens rewards).
 - **Thread-safe two-phase execution:** Phase 1 renders WAVs across `6` parallel CPU threads; Phase 2 runs GPU neural models sequentially on the main thread (zero CUDA thread contention).
 - **VRAM-safe CPU offloading (`offload_reward_models_to_cpu: true`):** Keeps CLAP on CPU (`~0.1s/WAV`), swaps `EmbeddingGemma-2` to CUDA once per `G=6` group (caching the shared visual embedding across all 6 rollouts!), then immediately moves back to CPU + `torch.cuda.empty_cache()` so the 80 GB H100 has full headroom for Gemma 4's backward pass.
-- **Step budget tuning note:** `grpo_stage3.yaml` currently sets `grad_accum=8, max_steps=300` (`14,400` rollouts). For faster/cheaper first RL runs (~2.4 epochs over the `1,499` RL pool, right in the SMART GRPO sweet spot before mode collapse), consider `grad_accum=4, max_steps=150` (`3,600` rollouts, ~`5–6 hrs` / `~$23–$28` on H100).
+- **Two-GPU vLLM Server + Final GRPO Budget (`grpo_stage3.yaml`):** Runs on `2× H100` (`GPU 0` dedicated to `trl vllm-serve` for 8–10× faster $G=6$ rollouts; `GPU 1` for GRPO trainer + CPU-offloaded reward scorers) with `max_steps = 200`, `grad_accum = 6` (pure single-modality batches), `num_iterations = 2`, `lr = 2.5e-5`, `beta = 0.01`, `max_completion_length = 8192`, `video_prompt_keyframes = 8`, and `merge_on_complete = true`. Total v2.0 Stage 3 GRPO completed all `200/200` steps and merged a `22.3 GiB` bf16 checkpoint published to **`tensorfiend/tunevlm-gemma4-12b`**.
 
 ---
 
@@ -243,7 +244,40 @@ Every checkpoint (`base_gemma4_12b_it` → `sft_stage1` → `sft_stage2` → `gr
 | **Video Temporal Sync** | `cut_sync_median_ms`, `cut_sync_pass_rate` (`≤ 250 ms`) | Median `≤ 150 ms`, pass rate `≥ 80%` |
 | **Anti-Collapse Diversity** | `ngram3_diversity` (unique Strudel 3-grams / total), `code_lines_mean`, `thinking_words_mean` | Stop GRPO early if 3-gram diversity drops sharply |
 
-Outputs are saved to `/vol/tunelm-v2-data/eval_results/<run_name>/` (`eval_summary.json` + per-sample `predictions.jsonl`).
+Outputs are saved to `/vol/tunelm-v2-data/eval_results/<run_name>/` (`eval_summary.json` + per-sample `predictions.jsonl`) and synced locally via `tunevlm eval sync --run-name <run_name> --render-audio` for QA Studio inspection.
+
+### 6.1 Completed v2.0 Benchmark Progression (Verified Results)
+
+#### Frozen 200-Sample Multimodal Benchmark (Strict 1-Shot, 16,384-Token Cap)
+
+| Checkpoint | Compile (%) | Healthy Render (%) | Edit Comp. / Img Health | CLAP ↑ | Vis–Aud (Vid) ↑ | Audiobox CE / PQ ↑ | BPM Err Med (%) ↓ | Cut Sync Med (ms) ↓ | 3-Gram Div. |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Gemma 4 12B-IT (Base)** | `11.0%` | `9.5%` | `66.7%` / `1.7%` | `0.383`* | `0.718`* | `6.14 / 7.41` | `27.7%` | — | `0.840` |
+| **TuneVLM Stage 1 SFT** | `89.0%` | `85.0%` | `96.7%` / `90.0%` | `0.369` | `0.678` (`0.697`) | `6.57 / 7.59` | `3.5%` | `42.5 ms` | `0.520` |
+| **TuneVLM Stage 2 SFT** | `92.5%` | `87.5%` | `96.7%` / `86.7%` | `0.376` | **`0.686`** (`0.704`) | `6.74 /` **`7.67`** | **`0.0%`** | `40.8 ms` | `0.517` |
+| **TuneVLM Stage 3 GRPO (Step 200)** | **`93.5%`** | **`89.5%`** | **`100.0%`** / **`93.3%`** | **`0.385`** (`0.421` text) | **`0.686`** (**`0.707`**) | **`6.81`** (`7.02` med) `/ 7.65` | **`0.0%`** (`5.10%` mean) | **`39.4 ms`** | **`0.540`** |
+
+*\*Base Gemma 4 produced only `n=19` healthy renders total (`n=1` visual, `n=2` DSP) vs. `n=179` (`n=110` visual, `n=153` DSP) for Stage 3 GRPO.*
+
+#### Independent 120-Prompt MusicPrefs Benchmark (10s Prefix, V1-Exact Protocol)
+
+| System | Rendered N | CLAP ↑ | FAD ↓ | FAD-CLAP ↓ | MAD ↓ | Audiobox CE / PQ ↑ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `musicgen_medium` *(waveform ref)* | `103` | `0.3019` | `3.22` | `0.4176` | `0.70` | — |
+| `musicgen_small` *(waveform ref)* | `103` | `0.2841` | `3.20` | `0.4515` | `0.66` | — |
+| TuneLM V1 GRPO *(best V1)* | `103` | `0.2765` | `5.40` | `0.4547` | `1.24` | — |
+| **TuneVLM Stage 1 SFT (1-shot)** | `89` | `0.2846` | **`4.86`** | `0.5337` | `2.09` | `5.98 / 7.47` |
+| **TuneVLM Stage 2 SFT (1-shot)** | `93` | `0.2773` | `4.88` | `0.5369` | **`1.19`** | `6.14 / 7.53` |
+| **TuneVLM Stage 3 GRPO Step 100** | `93` | `0.2930` | `5.14` | `0.5284` | `2.64` | **`6.34`** `/ 7.55` |
+| **TuneVLM Stage 3 GRPO Step 200 (Final v2.0)** | **`95`** | **`0.2971`** | `5.35` | **`0.5278`** | `2.89` | `6.29 /` **`7.57`** |
+
+### 6.2 v2.0 Real-World Trial Audit → v2.1 Visual Grounding Rebuild
+Running out-of-distribution multimodal trials (`scripts/run_trials.py`: 10 unseen text prompts, 8 unseen HD photos, 6 silent videos including product-launch reels) exposed three v2.0 data-pipeline root causes that were hidden by in-distribution metrics:
+1. **Tempo/Key Anchoring:** v2.0 VLM brief prompts contained literal `"bpm": 110, "key": "D minor"` / `"bpm": 112, "key": "G major"` examples, causing `Qwen2.5-VL-7B` to anchor `85–93%` of images and `43%+` of videos to those defaults.
+2. **Non-Visual `<thought>` Traces:** v2.0 Call-2 enrichment did not attach the image or video frames, producing generic boilerplate monologues instead of concrete pixel-grounded reasoning.
+3. **Over-Reliance on Complementary Text (`40%` minimal) & Dead Voices:** Raising unguided visual prompts to `70%` and adding the static `UNUSED_VOICE` verifier check eliminate both shortcuts.
+
+v2.1 rebuilds Stage 2A (`1,500` images) and Stage 2B (`500` 100% HD Pexels videos) in isolated `/vol/tunelm-v2-data/v21/`, verified on a 50-sample smoke audit (`0%` 110 BPM collapse, `0%` cliché openers, `100%` pixel-grounded `<thought>`), before retraining Stage 2 SFT and gating on the 24 real-world trials.
 
 ---
 
@@ -260,15 +294,13 @@ Outputs are saved to `/vol/tunelm-v2-data/eval_results/<run_name>/` (`eval_summa
 
 | Step | GPU | Est. Wall Time | Est. Modal Cost |
 | :--- | :--- | :---: | :---: |
-| **Zero-Shot Baseline Eval** (`200` samples) | `1× A100-80GB` | ~1.7 hr | ~\$4.50–\$5.50 |
+| **Zero-Shot / Stage Evals** (`200` samples, `--engine vllm`) | `1× A100-80GB` | ~10–15 min (`~675 tok/s`) | ~\$0.70–\$1.00 |
 | **Stage 1 Smoke Test** (`50` steps) | `1× H100` | ~8 min | ~\$0.60 |
-| **Stage 1 Full SFT** (`6,262` rows × 2 ep) | `1× H100` | ~1.0 hr | ~\$4–\$5 |
-| **Stage 1 Eval** (`200` samples) | `1× A100-80GB` | ~1.7 hr | ~\$4.50–\$5.50 |
-| **Stage 2 Full Multimodal SFT + Merge** (`4,560` rows × 2 ep) | `1× H100` | ~1.7 hr | ~\$6.50–\$9.00 |
-| **Stage 2 Eval** (`200` samples) | `1× A100-80GB` | ~1.7 hr | ~\$4.50–\$5.50 |
-| **Stage 3 GRPO** *(tuned ~`3,600` rollouts)* | `1× H100` | ~5–6 hr *(~2.5 hr w/ vLLM)* | ~\$12–\$28 |
-| **Final Stage 3 Eval** (`200` samples) | `1× A100-80GB` | ~1.7 hr | ~\$4.50–\$5.50 |
-| **Grand Total (All 3 Stages + 4 Full Evals)** | — | **~15–16 hr** | **~\$45–\$65** |
+| **Stage 1 Full SFT** (`6,262` rows × 2 ep, Liger) | `1× H100` | ~1.0 hr | ~\$4–\$5 |
+| **Stage 2 Full Multimodal SFT + Merge** (`4,560` rows × 2 ep, Liger) | `1× H100` | ~1.6 hr | ~\$6.50–\$9.00 |
+| **Stage 3 GRPO** (`200` steps, `G=6`, `2× H100` w/ vLLM server) | `2× H100` | ~3.5–4.5 hr | ~\$28–\$36 |
+| **Final HF Push (`push_hub`, CPU-only)** | CPU | ~2 min | ~\$0.02 |
+| **Grand Total (All 3 Stages + 4 Frozen + 3 MusicPrefs Evals)** | — | **~7–8 hr** | **~\$42–\$54** |
 
 ### 7.3 Ordered Copy-Pasteable Runbook
 
@@ -280,20 +312,32 @@ tunevlm eval frozen --run-name dry_check --data-root datasets --limit 8 --dry-ru
 tunevlm train sft --stage stage2 --data-root datasets --limit 20 --dry-run
 tunevlm train grpo --data-root datasets --limit 10 --dry-run
 
-# 1. Zero-shot baseline on frozen 200-sample benchmark
+# 1. Zero-shot baseline on frozen 200-sample benchmark (vLLM fast mode)
 tunevlm eval frozen --run-name base_gemma4_12b_it --modal
 
 # 2. Stage 1 SFT (50-step smoke check first, then full 2 epochs on H100)
 tunevlm train sft --stage stage1 --smoke-steps 50 --modal
-tunevlm train sft --stage stage1 --modal
+tunevlm train sft --stage stage1 --modal --detach
 tunevlm eval frozen --run-name sft_stage1 --adapter tunevlm_gemma4_12b_stage1_sft/final_adapter --modal
+tunevlm eval musicprefs --run-name tunevlm_stage1_sft --adapter tunevlm_gemma4_12b_stage1_sft/final_adapter --modal
 
 # 3. Stage 2 Multimodal SFT (resumes Stage 1 LoRA, auto-merges into merged_model/)
-tunevlm train sft --stage stage2 --modal
+tunevlm train sft --stage stage2 --modal --detach
 tunevlm eval frozen --run-name sft_stage2 --model tunevlm_gemma4_12b_stage2_multimodal/merged_model --modal
+tunevlm eval musicprefs --run-name tunevlm_stage2_sft --model tunevlm_gemma4_12b_stage2_multimodal/merged_model --modal
 
-# 4. Stage 3 Audio-Reward GRPO (starts from merged Stage 2 base -> fresh RL LoRA -> merges)
+# 4. Stage 3 Audio-Reward GRPO (2x H100 vLLM server -> merged_model/ on Modal volume)
 tunevlm train grpo --smoke-steps 10 --modal
-tunevlm train grpo --modal --push-to-hub tensorfiend/tunevlm-gemma4-12b
+tunevlm train grpo --modal --detach --no-push-to-hub
 tunevlm eval frozen --run-name grpo_stage3 --model tunevlm_gemma4_12b_stage3_grpo/merged_model --modal
+tunevlm eval musicprefs --run-name tunevlm_stage3_grpo --model tunevlm_gemma4_12b_stage3_grpo/merged_model --modal
+
+# 5. Sync eval predictions + render local MP3s for QA Studio, and run OOD multimodal trials
+tunevlm eval sync --run-name grpo_stage3 --render-audio --audio-format mp3
+.venv/bin/python scripts/run_trials.py --modality all --model grpo_200
+
+# 6. Push ONLY verified final checkpoint to Private HF (CPU-only, ~$0.02)
+modal run src/tunevlm/modal_apps/train_jobs.py::push_hub \
+  --checkpoint-subdir tunevlm_gemma4_12b_stage3_grpo \
+  --hub-repo-id tensorfiend/tunevlm-gemma4-12b
 ```
