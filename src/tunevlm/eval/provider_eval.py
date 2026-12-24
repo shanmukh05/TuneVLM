@@ -44,6 +44,7 @@ DEFAULT_MODELS: dict[str, str] = {
     "openai": "gpt-5.2",
     "anthropic": "claude-sonnet-4-6",
     "openrouter": "google/gemini-2.5-pro",
+    "agy": "gemini-4-hydrogen-low",
 }
 
 
@@ -339,6 +340,38 @@ def _call_anthropic(
     return raw_text, thought_text, usage
 
 
+def _call_agy(
+    *,
+    model: str,
+    system_prompt: str,
+    turns: list[dict[str, str]],
+    media_paths: list[Path],
+    thinking_level: str | None,
+) -> tuple[str, str, dict[str, Any]]:
+    from tunevlm.data.common.agy_client import resolve_agy_model, run_agy_prompt
+
+    agy_model = resolve_agy_model(model, thinking_level=thinking_level)
+    if len(turns) == 1:
+        prompt_text = turns[0]["content"]
+    else:
+        prompt_text = "\n\n".join(
+            f"[{t['role'].upper()}]\n{t['content']}" for t in turns
+        )
+    raw_text, _, token_usage = run_agy_prompt(
+        model=agy_model,
+        system_prefix=system_prompt,
+        media_paths=media_paths,
+        prompt_text=prompt_text,
+    )
+    usage = {
+        "input_tokens": token_usage.prompt_tokens,
+        "output_tokens": token_usage.output_tokens,
+        "thought_tokens": token_usage.thoughts_tokens,
+        "cached_tokens": token_usage.cached_tokens,
+    }
+    return raw_text, "", usage
+
+
 def call_provider_strudel(
     *,
     provider: str,
@@ -392,6 +425,14 @@ def call_provider_strudel(
                         media_paths=mpaths,
                         max_output_tokens=max_output_tokens,
                         temperature=temperature,
+                    )
+                elif provider == "agy":
+                    raw_text, explicit_thought, usage = _call_agy(
+                        model=model,
+                        system_prompt=system_prompt,
+                        turns=cur_turns,
+                        media_paths=mpaths,
+                        thinking_level=thinking_level,
                     )
                 else:
                     raise ValueError(f"Unsupported provider: {provider}")

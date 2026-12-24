@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from pydantic import BaseModel
 
+from tunevlm.data.common.agy_client import AgyTeacherClient
 from tunevlm.data.common.config import data_root_path, resolve_stage_id, stage_dir
 from tunevlm.data.common.cost_tracker import estimate_stage_dry_run_cost
 from tunevlm.data.common.gemini_client import GeminiTeacherClient
@@ -148,15 +149,34 @@ def dry_run_stage_budget(cfg: dict[str, Any]) -> dict[str, Any]:
     tcfg = cfg.get("teacher_gen", {})
     cli_override = bool(cfg["teacher"].get("_cli_model_override", False))
     stage_model = cfg["teacher"]["model"] if cli_override else (tcfg.get("model") or cfg["teacher"]["model"])
+    enrich_model = tcfg.get("enrich_model") or cfg["teacher"].get("enrich_model") or stage_model
     base_thinking = cfg["teacher"].get("thinking_level", "medium")
     base_refine_thinking = cfg["teacher"].get("refine_thinking_level", "low")
+    exec_mode = cfg["teacher"]["execution_mode"]
+    if exec_mode == "agy":
+        from tunevlm.data.common.agy_client import resolve_agy_model
+
+        t_lvl = tcfg.get("thinking_level", base_thinking)
+        e_lvl = tcfg.get("enrich_thinking_level", cfg["teacher"].get("enrich_thinking_level", "low"))
+        return {
+            "num_samples": n,
+            "modality": modality,
+            "avg_duration_sec": round(avg_dur, 1),
+            "execution_mode": "agy",
+            "model": resolve_agy_model(stage_model, thinking_level=t_lvl),
+            "enrich_model": resolve_agy_model(enrich_model, thinking_level=e_lvl),
+            "round0_total_usd": 0.0,
+            "expected_refinement_total_usd": 0.0,
+            "projected_total_usd": 0.0,
+            "note": "Uses local Antigravity CLI subscription quota ($0 API spend); check `agy usage`.",
+        }
     return estimate_stage_dry_run_cost(
         num_samples=n,
         modality=modality,
         avg_duration_sec=round(avg_dur, 1),
         model=stage_model,
-        enrich_model=tcfg.get("enrich_model", cfg["teacher"].get("enrich_model")),
-        execution_mode=cfg["teacher"]["execution_mode"],
+        enrich_model=enrich_model,
+        execution_mode=exec_mode,
         thinking_level=tcfg.get("thinking_level", base_thinking),
         refine_thinking_level=tcfg.get("refine_thinking_level", base_refine_thinking),
         max_refinement_loops=int(
@@ -164,6 +184,24 @@ def dry_run_stage_budget(cfg: dict[str, Any]) -> dict[str, Any]:
         ),
         pricing_cfg=cfg["pricing"],
     )
+
+
+def _build_teacher_client(
+    model: str,
+    exec_mode: str,
+    pricing_cfg: dict[str, Any],
+    cfg: dict[str, Any],
+) -> GeminiTeacherClient | AgyTeacherClient:
+    if exec_mode == "agy":
+        timeout_sec = int(cfg["teacher"].get("agy_timeout_sec", 300))
+        return AgyTeacherClient(model=model, timeout_sec=timeout_sec)
+    return GeminiTeacherClient(model=model, pricing_cfg=pricing_cfg)
+
+
+def _sync_workers_for_mode(execution_mode: str, cfg: dict[str, Any]) -> int:
+    if execution_mode == "agy":
+        return max(1, int(cfg["teacher"].get("agy_max_workers", 2)))
+    return max(1, int(cfg["teacher"].get("realtime_max_workers", 4)))
 
 
 def run_phase_b_generation(
@@ -209,11 +247,11 @@ def run_phase_b_generation(
     enrich_max_tokens = int(tcfg.get("enrich_max_output_tokens", 4096))
     is_freeform = schema_cls is None
 
-    client = GeminiTeacherClient(model=model, pricing_cfg=cfg["pricing"])
+    client = _build_teacher_client(model, exec_mode, cfg["pricing"], cfg)
     enrich_client = (
         client
         if enrich_model == model
-        else GeminiTeacherClient(model=enrich_model, pricing_cfg=cfg["pricing"])
+        else _build_teacher_client(enrich_model, exec_mode, cfg["pricing"], cfg)
     )
     neural_scorer = None
     if enable_neural_scorers:
@@ -315,17 +353,18 @@ def run_phase_b_generation(
         save_candidates(sdir, records)
         save_batch_state(sdir, batches)
 
-    # 1. Always poll and checkpoint any already-submitted Batch API jobs first
-    completed = poll_active_mini_batches(
-        batches,
-        stage_path=sdir,
-        client=client,
-        pricing_cfg=cfg["pricing"],
-        wait_until_any_done=wait_for_batches,
-        poll_interval_sec=int(cfg["teacher"].get("poll_interval_sec", 60)),
-    )
-    for batch, parsed_map in completed:
-        _process_batch_results(batch, parsed_map)
+    # 1. Always poll and checkpoint any already-submitted Gemini Batch API jobs first
+    if isinstance(client, GeminiTeacherClient):
+        completed = poll_active_mini_batches(
+            batches,
+            stage_path=sdir,
+            client=client,
+            pricing_cfg=cfg["pricing"],
+            wait_until_any_done=wait_for_batches,
+            poll_interval_sec=int(cfg["teacher"].get("poll_interval_sec", 60)),
+        )
+        for batch, parsed_map in completed:
+            _process_batch_results(batch, parsed_map)
 
     if poll_only:
         return _summarize_stage_state(sid, records, batches)
@@ -357,11 +396,12 @@ def run_phase_b_generation(
             continue
 
         # Automatically finish tiny tail refinement batches in realtime if configured
-        round_mode = (
-            "realtime"
-            if (exec_mode == "realtime" or (round_idx > 0 and len(eligible) <= realtime_tail))
-            else "batch"
-        )
+        if exec_mode == "agy":
+            round_mode = "agy"
+        elif exec_mode == "realtime" or (round_idx > 0 and len(eligible) <= realtime_tail):
+            round_mode = "realtime"
+        else:
+            round_mode = "batch"
         new_batches = shard_into_mini_batches(
             eligible,
             stage_id=sid,
@@ -393,7 +433,7 @@ def run_phase_b_generation(
             def _builder(s_id: str, r_i: int = round_idx):
                 return req_builder_fn(records[s_id], round_idx=r_i, cfg=cfg, data_root=root)
 
-            if batch.execution_mode == "realtime":
+            if batch.execution_mode in {"realtime", "agy"}:
                 parsed_map = execute_mini_batch_realtime(
                     batch,
                     client=client,
@@ -402,6 +442,7 @@ def run_phase_b_generation(
                     response_schema_cls=schema_cls,
                     thinking_level=t_level,
                     max_output_tokens=max_out_tokens,
+                    max_workers=_sync_workers_for_mode(batch.execution_mode, cfg),
                     cached_content_name=cached_content_name,
                 )
                 _process_batch_results(batch, parsed_map)
@@ -437,11 +478,12 @@ def run_phase_b_generation(
         if limit is not None:
             eligible_enrich = eligible_enrich[:limit]
         if eligible_enrich:
-            enrich_mode = (
-                "realtime"
-                if (exec_mode == "realtime" or len(eligible_enrich) <= realtime_tail)
-                else "batch"
-            )
+            if exec_mode == "agy":
+                enrich_mode = "agy"
+            elif exec_mode == "realtime" or len(eligible_enrich) <= realtime_tail:
+                enrich_mode = "realtime"
+            else:
+                enrich_mode = "batch"
             new_enrich_batches = shard_into_mini_batches(
                 eligible_enrich,
                 stage_id=sid,
@@ -461,7 +503,7 @@ def run_phase_b_generation(
                 def _enrich_builder(s_id: str):
                     return enrich_builder_fn(records[s_id], cfg=cfg, data_root=root)
 
-                if batch.execution_mode == "realtime":
+                if batch.execution_mode in {"realtime", "agy"}:
                     parsed_map = execute_mini_batch_realtime(
                         batch,
                         client=enrich_client,
@@ -470,6 +512,7 @@ def run_phase_b_generation(
                         response_schema_cls=enrich_schema_cls,
                         thinking_level=enrich_thinking,
                         max_output_tokens=enrich_max_tokens,
+                        max_workers=_sync_workers_for_mode(batch.execution_mode, cfg),
                         cached_content_name=None,
                     )
                     _process_batch_results(batch, parsed_map)

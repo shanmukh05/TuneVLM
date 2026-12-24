@@ -52,8 +52,13 @@ def shard_into_mini_batches(
     """Create new mini-batch records for any sample_ids not yet assigned in this round/phase."""
     already_queued: set[str] = set()
     for b in existing_batches:
-        if b.round_idx == round_idx and b.phase == phase and b.status != "failed":
-            already_queued.update(b.sample_ids)
+        if b.round_idx != round_idx or b.phase != phase or b.status == "failed":
+            continue
+        # For enrich retries, a processed batch that failed to populate thinking should be retryable
+        # on resume (eligible_enrich already excludes samples that have non-empty thinking).
+        if phase == "enrich" and b.status == "processed":
+            continue
+        already_queued.update(b.sample_ids)
 
     pending = [sid for sid in sample_ids if sid not in already_queued]
     if not pending:
@@ -76,7 +81,7 @@ def shard_into_mini_batches(
                 phase="enrich" if phase == "enrich" else "transcribe",
                 freeform_code=freeform_code,
                 model=model,
-                execution_mode="batch" if execution_mode == "batch" else "realtime",
+                execution_mode=execution_mode if execution_mode in {"batch", "realtime", "agy"} else "realtime",
                 sample_ids=chunk,
                 status="created",
             )

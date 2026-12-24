@@ -123,7 +123,7 @@ class AttemptRecord(BaseRecord):
     round_idx: int
     mini_batch_id: str | None = None
     model: str
-    execution_mode: Literal["batch", "realtime"] = "batch"
+    execution_mode: Literal["batch", "realtime", "agy"] = "batch"
     thinking_level: str = "medium"
     compile_valid: bool = False
     verify_stage: str = ""
@@ -195,7 +195,7 @@ class MiniBatchRecord(BaseRecord):
     phase: Literal["transcribe", "enrich"] = "transcribe"
     freeform_code: bool = False
     model: str
-    execution_mode: Literal["batch", "realtime"] = "batch"
+    execution_mode: Literal["batch", "realtime", "agy"] = "batch"
     provider_job_name: str | None = None  # Gemini Batch API job resource name
     sample_ids: list[str] = Field(default_factory=list)
     status: Literal["created", "submitted", "running", "completed", "processed", "failed"] = (
@@ -216,7 +216,7 @@ class CostLedgerEntry(BaseRecord):
     sample_id: str
     round_idx: int
     model: str
-    execution_mode: Literal["batch", "realtime"]
+    execution_mode: Literal["batch", "realtime", "agy"]
     usage: TokenUsage
     cost_usd: float
 

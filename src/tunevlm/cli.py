@@ -160,6 +160,12 @@ def _cmd_generate(args: argparse.Namespace) -> None:
     if args.thinking_level:
         cfg["teacher"]["thinking_level"] = args.thinking_level
         cfg.setdefault("teacher_gen", {})["thinking_level"] = args.thinking_level
+    if args.enrich_model:
+        cfg["teacher"]["enrich_model"] = args.enrich_model
+        cfg.setdefault("teacher_gen", {})["enrich_model"] = args.enrich_model
+    if args.workers:
+        cfg["teacher"]["agy_max_workers"] = args.workers
+        cfg["teacher"]["realtime_max_workers"] = args.workers
     from tunevlm.data.common.runner import dry_run_stage_budget, run_phase_b_generation
 
     if args.dry_run:
@@ -788,8 +794,13 @@ def build_parser() -> argparse.ArgumentParser:
     gp.add_argument("--data-root", type=Path, default=None)
     gp.add_argument(
         "--model",
-        choices=["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash"],
         default=None,
+        help="Teacher model ID (e.g. gemini-4-hydrogen, gemini-4-neon, or agy IDs like gemini-4-hydrogen-low, claude-sonnet-5-5-low)",
+    )
+    gp.add_argument(
+        "--enrich-model",
+        default=None,
+        help="Optional override for Call-2 enrichment model (e.g. claude-sonnet-5-5-low or gemini-4-carbon-low)",
     )
     gp.add_argument(
         "--thinking-level",
@@ -797,7 +808,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override Round-0 thinking level (default from base.yaml)",
     )
-    gp.add_argument("--mode", choices=["batch", "realtime"], default=None)
+    gp.add_argument("--mode", choices=["batch", "realtime", "agy"], default=None)
+    gp.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Parallel worker count for realtime or agy execution mode",
+    )
     gp.add_argument("--limit", type=int, default=None, help="Cap samples queued in this invocation")
     gp.add_argument(
         "--only-round",
@@ -945,7 +962,7 @@ def build_parser() -> argparse.ArgumentParser:
     ef.add_argument("--data-root", type=Path, default=None)
     ef.add_argument(
         "--provider",
-        choices=["gemini", "openai", "anthropic", "openrouter"],
+        choices=["gemini", "openai", "anthropic", "openrouter", "agy"],
         default=None,
         help="Evaluate an external commercial/API model instead of a local Gemma 4 checkpoint",
     )
@@ -979,7 +996,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     em.add_argument("--run-name", required=True, help="System name on leaderboard (e.g. tunevlm_stage2_sft)")
     em.add_argument("--data-root", type=Path, default=None)
-    em.add_argument("--provider", choices=["gemini", "openai", "anthropic", "openrouter"], default=None)
+    em.add_argument("--provider", choices=["gemini", "openai", "anthropic", "openrouter", "agy"], default=None)
     em.add_argument(
         "--engine",
         choices=["vllm", "hf"],
