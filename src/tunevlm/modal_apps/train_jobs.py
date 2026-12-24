@@ -949,6 +949,161 @@ def run_vllm_video_infer_remote(
     env=VLLM_ENV,
     secrets=SECRETS,
 )
+def run_vllm_multimodal_infer_remote(
+    items: list[dict],
+    model_path: str = "tunevlm_gemma4_12b_stage3_grpo/merged_model",
+    adapter_path: str | None = None,
+    temperature: float = 0.6,
+    top_p: float = 0.95,
+    top_k: int = 64,
+    max_new_tokens: int = 16384,
+    num_candidates: int = 2,
+    seed: int | None = 42,
+) -> list[dict]:
+    """Run batched text + image + silent-video -> Strudel inference in one Modal A100-80GB vLLM pass."""
+    import base64
+    import io
+    import os
+    import time
+
+    import numpy as np
+    from PIL import Image
+    from transformers import AutoProcessor
+    from vllm import SamplingParams
+
+    from tunevlm.eval.vllm_engine import _init_vllm_engine
+    from tunevlm.train.config import load_train_config
+    from tunevlm.train.formatting import parse_gemma4_output
+
+    data_vol.reload()
+    cfg = load_train_config("eval_frozen")
+    resolved_model, resolved_adapter = _resolve_modal_model_and_adapter(model_path, adapter_path)
+    model_id = resolved_model or cfg["model"]["base_model_id"]
+    token = os.environ.get("HF_TOKEN")
+    processor = AutoProcessor.from_pretrained(model_id, token=token)
+    system_prompt = str(cfg.get("system_prompt") or "").strip()
+    enable_thinking = bool(cfg["model"].get("enable_thinking", True))
+
+    has_images = any(it.get("modality") == "image" for it in items)
+    has_videos = any(it.get("modality") == "video" for it in items)
+    llm, lora_req = _init_vllm_engine(
+        model_id=model_id,
+        adapter_path=resolved_adapter,
+        has_images=has_images,
+        has_videos=has_videos,
+        max_model_len=max(20480, max_new_tokens + 4096),
+    )
+    hf_vol.commit()
+
+    reqs: list[dict] = []
+    for item in items:
+        mod = str(item.get("modality") or "text")
+        prompt_text = str(item.get("prompt") or "").strip()
+        messages: list[dict] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+
+        mm_data: dict = {}
+        if mod == "image":
+            with Image.open(io.BytesIO(base64.b64decode(item["image_jpeg_b64"]))) as im:
+                pil_img = im.convert("RGB")
+            mm_data["image"] = pil_img
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [{"type": "image"}, {"type": "text", "text": prompt_text}],
+                }
+            )
+        elif mod == "video":
+            pil_frames = []
+            for b64 in item["frames_jpeg_b64"]:
+                with Image.open(io.BytesIO(base64.b64decode(b64))) as im:
+                    pil_frames.append(im.convert("RGB"))
+            frames_np = np.stack([np.asarray(fr, dtype=np.uint8) for fr in pil_frames], axis=0)
+            fps = float(item.get("fps") or 1.0)
+            dur = float(item.get("duration_sec") or (len(pil_frames) / max(fps, 1e-3)))
+            v_meta = {
+                "fps": fps,
+                "total_num_frames": len(pil_frames),
+                "frames_indices": list(range(len(pil_frames))),
+                "duration": dur,
+            }
+            mm_data["video"] = (frames_np, v_meta)
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [{"type": "video"}, {"type": "text", "text": prompt_text}],
+                }
+            )
+        else:
+            messages.append({"role": "user", "content": prompt_text})
+
+        prompt_str = processor.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
+        )
+        req: dict = {"prompt": prompt_str}
+        if mm_data:
+            req["multi_modal_data"] = mm_data
+        reqs.append(req)
+
+    n_cand = max(1, int(num_candidates))
+    eff_temp = float(temperature) if (temperature > 0 or n_cand > 1) else 0.0
+    sampling_params = SamplingParams(
+        n=n_cand,
+        temperature=eff_temp if eff_temp > 0 else 0.0,
+        top_p=float(top_p) if eff_temp > 0 else 1.0,
+        top_k=int(top_k) if eff_temp > 0 else -1,
+        max_tokens=int(max_new_tokens),
+        seed=seed,
+        skip_special_tokens=False,
+    )
+
+    t0 = time.perf_counter()
+    outputs = llm.generate(reqs, sampling_params, lora_request=lora_req)
+    total_sec = round(time.perf_counter() - t0, 3)
+
+    results: list[dict] = []
+    for item, out in zip(items, outputs, strict=True):
+        cands = []
+        for idx_c, cand in enumerate(out.outputs):
+            thinking, code = parse_gemma4_output(cand.text)
+            cands.append(
+                {
+                    "candidate_index": idx_c,
+                    "raw_output": cand.text,
+                    "thinking": thinking,
+                    "strudel_code": code,
+                    "output_tokens": len(cand.token_ids),
+                    "finish_reason": str(cand.finish_reason),
+                }
+            )
+        results.append(
+            {
+                "item_id": item["item_id"],
+                "modality": item.get("modality", "text"),
+                "model_path": model_id,
+                "adapter_path": resolved_adapter,
+                "prompt_tokens": len(out.prompt_token_ids or []),
+                "batch_generation_sec": total_sec,
+                "candidates": cands,
+            }
+        )
+    return results
+
+
+@app.function(
+    image=vllm_image,
+    gpu="A100-80GB",
+    cpu=8,
+    memory=49152,
+    timeout=3600 * 2,
+    volumes=VOLUMES,
+    env=VLLM_ENV,
+    secrets=SECRETS,
+)
 def run_vllm_eval_gen_remote(
     run_name: str,
     model_path: str | None = None,
