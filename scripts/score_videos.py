@@ -159,11 +159,18 @@ def detect_cuts(silent_mp4: Path, duration_sec: float, threshold: float = 27.0) 
             text=True,
             check=False,
         )
-        cuts = [
+        raw_cuts = [
             round(float(m.group(1)), 3)
             for m in re.finditer(r"pts_time:([0-9]+(?:\.[0-9]+)?)", res.stderr or "")
         ]
-        return [t for t in cuts if 0.5 < t < max(0.6, duration_sec - 0.5)][:12]
+        # Debounce rapid frame-to-frame motion triggers so only genuine shot transitions remain
+        debounced: list[float] = []
+        for t in raw_cuts:
+            if not (0.4 < t < max(0.5, duration_sec - 0.4)):
+                continue
+            if not debounced or (t - debounced[-1]) >= 0.45:
+                debounced.append(t)
+        return debounced[:12]
     except Exception as exc:
         print(f"[video] Warning: scene cut detection failed on {silent_mp4.name}: {exc}", flush=True)
         return []
@@ -199,10 +206,10 @@ def prepare_frames_b64(
 
 def build_video_prompt(duration_sec: float, scene_cuts: list[float], extra_prompt: str = "") -> str:
     cuts_str = ", ".join(f"{t:.1f}s" for t in scene_cuts)
-    base = f"{duration_sec:.1f}s clip, scene cuts at [{cuts_str}]. Score this video in Strudel."
+    prefix = f"{duration_sec:.1f}s clip, scene cuts at [{cuts_str}]."
     if extra_prompt.strip():
-        return f"{base} {extra_prompt.strip()}"
-    return base
+        return f"{prefix} {extra_prompt.strip()}"
+    return f"{prefix} Score this video in Strudel."
 
 
 def transcode_and_trim_mp3(
@@ -363,7 +370,13 @@ def parse_args() -> argparse.Namespace:
         "--prompt",
         type=str,
         default="",
-        help="Optional extra musical style prompt appended after duration + scene cuts.",
+        help="Optional guided musical brief (matches TuneVLM training format after duration + scene cuts).",
+    )
+    p.add_argument(
+        "--cuts",
+        type=str,
+        default="",
+        help="Optional comma-separated cut timestamps in seconds (e.g. '0.5,1.5,2.5,7.0') overriding auto-detection.",
     )
     p.add_argument("--temperature", type=float, default=0.6)
     p.add_argument("--top-p", type=float, default=0.95)
@@ -433,7 +446,10 @@ def main() -> None:
         v_info = probe_video(vid_path)
         silent_mp4 = out_dir / "silent_video.mp4"
         strip_audio_to_mp4(vid_path, silent_mp4)
-        cuts = detect_cuts(silent_mp4, v_info["duration_sec"])
+        if args.cuts.strip():
+            cuts = [round(float(x.strip()), 3) for x in args.cuts.split(",") if x.strip()]
+        else:
+            cuts = detect_cuts(silent_mp4, v_info["duration_sec"])
         frames_b64, eff_fps = prepare_frames_b64(
             silent_mp4,
             duration_sec=v_info["duration_sec"],
