@@ -9,11 +9,11 @@ description: "Diverse realistic images -> Open VLM music brief -> 20-40s Open T2
 sample_prep:
   candidate_pool_size:
     smoke: 160
-    mvp: 4000
+    mvp: 5000
     full: 14000
   target_pairs:
     smoke: 30
-    mvp: 650
+    mvp: 1000
     full: 2300
 
   # 95% realistic photography/scenes + optional 5% WikiArt (Stylebreeder removed)

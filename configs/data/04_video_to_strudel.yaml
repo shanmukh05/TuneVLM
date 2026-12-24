@@ -9,7 +9,7 @@ description: "60% title-clustered Pexels real-world videos scored with Stable Au
 sample_prep:
   target_clips:
     smoke: 20
-    mvp: 250
+    mvp: 500
     full: 1000
 
   source_shares:
@@ -29,7 +29,7 @@ sample_prep:
         share: 0.40
     metadata_pool_size:
       smoke: 400
-      mvp: 4000
+      mvp: 6000
       full: 12000
     min_duration_sec: 20.0
     max_duration_sec: 40.0
@@ -90,7 +90,7 @@ sample_prep:
     model_name: "htdemucs"
     min_music_dbfs: -28.0
     min_music_to_vocal_ratio: 3.0       # Strict: reject dialogue/voiceover trailers
-    min_clean_energy_retention: 0.995   # Strict: <0.5% RMS removed by Demucs (virtually zero change!)
+    min_clean_energy_retention: 0.96    # <4% RMS removed by Demucs (clean instrumental multi-cut VidMuse)
     max_quiet_frame_fraction: 0.15      # Strict: reject clips with awkward trailer silence holes
     min_harmonic_ratio: 0.30            # Reject pure-explosion/SFX clips with no musical harmony
 
