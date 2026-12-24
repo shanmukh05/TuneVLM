@@ -13,8 +13,8 @@ sample_prep:
     full: 1000
 
   source_shares:
-    pexels_real: 0.50      # Title/description-clustered Pexels-400k + ITOCJ/pexelvideos -> VLM -> Stable Audio 3 Medium
-    vidmuse_clean: 0.50    # Strictly filtered multi-cut VidMuse (minimal Demucs change, zero silence holes)
+    pexels_real: 1.00      # 100% diverse real-world HD Pexels clips -> VLM -> Stable Audio 3 Medium
+    vidmuse_clean: 0.00    # VidMuse disabled (cleaner HD Pexels + SA3 quality)
 
   # --- Source A (60%): Diverse Real-World Pexels Videos ---
   pexels_real:

@@ -89,6 +89,16 @@ def acquire_candidate_images(cfg: dict[str, Any]) -> dict[str, Any]:
                 "reused_clustered_manifest": len(existing),
             }
     pool_target = resolve_tier_value(prep["candidate_pool_size"], tier)
+    cand_manifest = sdir / "_candidates" / "candidates_manifest.parquet"
+    if cand_manifest.is_file():
+        from tunevlm.data.common.media_utils import read_manifest_parquet
+
+        existing_cands = read_manifest_parquet(cand_manifest, SourceItem)
+        if len(existing_cands) >= int(pool_target * 0.75):
+            return {
+                "stage_id": "03_image_to_strudel",
+                "reused_candidates_manifest": len(existing_cands),
+            }
     qcfg = prep["image_quality"]
 
     cand_dir = sdir / "_candidates" / "images"

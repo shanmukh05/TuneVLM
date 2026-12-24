@@ -13,7 +13,7 @@ sample_prep:
     full: 14000
   target_pairs:
     smoke: 30
-    mvp: 1000
+    mvp: 1500
     full: 2300
 
   # 95% realistic photography/scenes + optional 5% WikiArt (Stylebreeder removed)
