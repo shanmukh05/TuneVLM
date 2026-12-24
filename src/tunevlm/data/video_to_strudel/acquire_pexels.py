@@ -446,38 +446,52 @@ def prepare_pexels_real_videos(
         staged_items.sort(key=lambda x: x.sample_id)
         _save_ckpt(staged_items)
 
-    # 4. Qwen2.5-VL-7B multi-frame Video -> Music Brief (checkpointed every 25 clips)
+    # 4. Qwen2.5-VL-7B batched multi-frame Video -> Music Brief (checkpointed every ~24 clips)
     pending_vlm = [it for it in staged_items if not it.music_brief]
     if pending_vlm:
         vcfg = px_cfg["vlm_captioner"]
         tmpl = load_prompt_template(cfg, vcfg.get("prompt_file", "vlm_video_to_music_brief.md"))
+        vlm_bs = max(1, int(vcfg.get("batch_size", 4)))
+        max_kf = int(vcfg.get("max_keyframes", 6))
+        max_tok = int(vcfg.get("max_new_tokens", 384))
         captioner = OpenVLMCaptioner(vcfg.get("model_id", "Qwen/Qwen2.5-VL-7B-Instruct"))
         captioned_now = 0
+        since_ckpt = 0
         try:
-            for item in tqdm(pending_vlm, desc="VLM Video->Music Brief"):
-                cuts_str = (
-                    ", ".join(f"{c.cut_sec:.1f}s" for c in item.scene_cuts)
-                    if item.scene_cuts
-                    else "continuous shot / smooth camera motion"
+            pbar = tqdm(total=len(pending_vlm), desc=f"VLM Video->Music Brief (bs={vlm_bs})")
+            for start in range(0, len(pending_vlm), vlm_bs):
+                chunk = pending_vlm[start : start + vlm_bs]
+                batch_inputs: list[tuple[list[Path], str]] = []
+                for item in chunk:
+                    cuts_str = (
+                        ", ".join(f"{c.cut_sec:.1f}s" for c in item.scene_cuts)
+                        if item.scene_cuts
+                        else "continuous shot / smooth camera motion"
+                    )
+                    prompt = (
+                        tmpl.replace("{duration_sec:.0f}", f"{item.duration_sec:.0f}")
+                        .replace("{video_hint}", str(item.prep_metrics.get("scenario_text", "")))
+                        .replace("{cuts_str}", cuts_str)
+                    )
+                    batch_inputs.append(([root / p for p in item.frame_paths], prompt))
+
+                briefs = captioner.caption_video_frames_batch(
+                    batch_inputs,
+                    max_frames=max_kf,
+                    max_new_tokens=max_tok,
                 )
-                prompt = (
-                    tmpl.replace("{duration_sec:.0f}", f"{item.duration_sec:.0f}")
-                    .replace("{video_hint}", str(item.prep_metrics.get("scenario_text", "")))
-                    .replace("{cuts_str}", cuts_str)
-                )
-                brief = captioner.caption_video_frames(
-                    [root / p for p in item.frame_paths],
-                    prompt,
-                    max_frames=int(vcfg.get("max_keyframes", 6)),
-                    max_new_tokens=int(vcfg.get("max_new_tokens", 384)),
-                )
-                brief["target_duration_sec"] = item.duration_sec
-                item.music_brief = brief
-                item.genre_hint = str(brief.get("genre", "instrumental"))
-                item.est_bpm = None
-                captioned_now += 1
-                if captioned_now % 25 == 0:
+                for item, brief in zip(chunk, briefs, strict=True):
+                    brief["target_duration_sec"] = item.duration_sec
+                    item.music_brief = brief
+                    item.genre_hint = str(brief.get("genre", "instrumental"))
+                    item.est_bpm = None
+                captioned_now += len(chunk)
+                since_ckpt += len(chunk)
+                pbar.update(len(chunk))
+                if since_ckpt >= 24:
                     _save_ckpt(staged_items)
+                    since_ckpt = 0
+            pbar.close()
         finally:
             captioner.close()
             if captioned_now > 0:

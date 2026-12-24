@@ -258,43 +258,147 @@ class OpenVLMCaptioner:
 
         self.model_id = model_id
         self.processor = AutoProcessor.from_pretrained(model_id)
-        self.model = AutoModelForImageTextToText.from_pretrained(
-            model_id,
-            dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
-            device_map="auto",
-        ).eval()
+        if hasattr(self.processor, "tokenizer") and self.processor.tokenizer is not None:
+            self.processor.tokenizer.padding_side = "left"
+            if self.processor.tokenizer.pad_token_id is None:
+                self.processor.tokenizer.pad_token_id = self.processor.tokenizer.eos_token_id
+        load_kwargs: dict[str, Any] = {
+            "dtype": torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+            "device_map": "auto",
+        }
+        if torch.cuda.is_available():
+            load_kwargs["attn_implementation"] = "sdpa"
+        try:
+            self.model = AutoModelForImageTextToText.from_pretrained(
+                model_id, **load_kwargs
+            ).eval()
+        except Exception:
+            load_kwargs.pop("attn_implementation", None)
+            self.model = AutoModelForImageTextToText.from_pretrained(
+                model_id, **load_kwargs
+            ).eval()
+
+    def _generate_batch(
+        self,
+        batch_messages: list[list[dict[str, Any]]],
+        *,
+        max_new_tokens: int = 384,
+    ) -> list[dict[str, Any]]:
+        import torch
+
+        if not batch_messages:
+            return []
+        try:
+            inputs = self.processor.apply_chat_template(
+                batch_messages,
+                tokenize=True,
+                add_generation_prompt=True,
+                padding=True,
+                return_dict=True,
+                return_tensors="pt",
+            ).to(self.model.device)
+            with torch.inference_mode():
+                out_ids = self.model.generate(
+                    **inputs, max_new_tokens=max_new_tokens, do_sample=True, temperature=0.7
+                )
+            gen_ids = out_ids[:, inputs["input_ids"].shape[1] :]
+            decoded = self.processor.batch_decode(gen_ids, skip_special_tokens=True)
+            return [_parse_json_lenient(raw.strip()) for raw in decoded]
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.empty_cache()
+            if len(batch_messages) == 1:
+                raise
+            mid = len(batch_messages) // 2
+            return self._generate_batch(
+                batch_messages[:mid], max_new_tokens=max_new_tokens
+            ) + self._generate_batch(batch_messages[mid:], max_new_tokens=max_new_tokens)
+
+    def caption_images_batch(
+        self,
+        items: list[tuple[Path, str]],
+        *,
+        max_side_px: int = 512,
+        max_new_tokens: int = 384,
+    ) -> list[dict[str, Any]]:
+        """Caption a batch of (image_path, prompt_text) pairs in one GPU forward pass."""
+        from PIL import Image
+
+        batch_messages: list[list[dict[str, Any]]] = []
+        for image_path, prompt_text in items:
+            img = Image.open(image_path).convert("RGB")
+            w, h = img.size
+            if max(w, h) > max_side_px:
+                scale = max_side_px / float(max(w, h))
+                img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+            batch_messages.append(
+                [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image", "image": img},
+                            {"type": "text", "text": prompt_text},
+                        ],
+                    }
+                ]
+            )
+        return self._generate_batch(batch_messages, max_new_tokens=max_new_tokens)
 
     def caption_image(
         self, image_path: Path, prompt_text: str, *, max_new_tokens: int = 384
     ) -> dict[str, Any]:
-        import torch
+        return self.caption_images_batch(
+            [(image_path, prompt_text)], max_new_tokens=max_new_tokens
+        )[0]
+
+    def caption_video_frames_batch(
+        self,
+        items: list[tuple[list[Path], str]],
+        *,
+        max_frames: int = 6,
+        max_side_px: int = 384,
+        max_new_tokens: int = 384,
+    ) -> list[dict[str, Any]]:
+        """Caption a batch of (frame_paths, prompt_text) video items in one GPU forward pass."""
         from PIL import Image
 
-        img = Image.open(image_path).convert("RGB")
-        messages = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image", "image": img},
-                    {"type": "text", "text": prompt_text},
-                ],
-            }
-        ]
-        inputs = self.processor.apply_chat_template(
-            messages,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-        ).to(self.model.device)
+        results: list[dict[str, Any] | None] = [None] * len(items)
+        active_indices: list[int] = []
+        batch_messages: list[list[dict[str, Any]]] = []
 
-        with torch.inference_mode():
-            out_ids = self.model.generate(
-                **inputs, max_new_tokens=max_new_tokens, do_sample=True, temperature=0.7
-            )
-        gen_ids = out_ids[:, inputs["input_ids"].shape[1] :]
-        raw = self.processor.batch_decode(gen_ids, skip_special_tokens=True)[0].strip()
-        return _parse_json_lenient(raw)
+        for idx, (frame_paths, prompt_text) in enumerate(items):
+            if not frame_paths:
+                results[idx] = {
+                    "music_prompt": "Pure instrumental cinematic music.",
+                    "genre": "instrumental",
+                }
+                continue
+            if len(frame_paths) > max_frames:
+                sel = np.linspace(0, len(frame_paths) - 1, max_frames, dtype=int)
+                chosen = [frame_paths[int(i)] for i in sel]
+            else:
+                chosen = list(frame_paths)
+
+            content: list[dict[str, Any]] = []
+            for fp in chosen:
+                img = Image.open(fp).convert("RGB")
+                w, h = img.size
+                if max(w, h) > max_side_px:
+                    scale = max_side_px / float(max(w, h))
+                    img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+                content.append({"type": "image", "image": img})
+            content.append({"type": "text", "text": prompt_text})
+            batch_messages.append([{"role": "user", "content": content}])
+            active_indices.append(idx)
+
+        if batch_messages:
+            parsed = self._generate_batch(batch_messages, max_new_tokens=max_new_tokens)
+            for idx, brief in zip(active_indices, parsed, strict=True):
+                results[idx] = brief
+
+        return [
+            r or {"music_prompt": "Pure instrumental cinematic music.", "genre": "instrumental"}
+            for r in results
+        ]
 
     def caption_video_frames(
         self,
@@ -306,43 +410,12 @@ class OpenVLMCaptioner:
         max_new_tokens: int = 384,
     ) -> dict[str, Any]:
         """Caption a sequential list of video keyframes into a structured instrumental music brief."""
-        import torch
-        from PIL import Image
-
-        if not frame_paths:
-            return {"music_prompt": "Pure instrumental cinematic music.", "genre": "instrumental"}
-        if len(frame_paths) > max_frames:
-            idxs = np.linspace(0, len(frame_paths) - 1, max_frames, dtype=int)
-            chosen = [frame_paths[int(i)] for i in idxs]
-        else:
-            chosen = list(frame_paths)
-
-        content: list[dict[str, Any]] = []
-        for fp in chosen:
-            img = Image.open(fp).convert("RGB")
-            w, h = img.size
-            if max(w, h) > max_side_px:
-                scale = max_side_px / float(max(w, h))
-                img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
-            content.append({"type": "image", "image": img})
-        content.append({"type": "text", "text": prompt_text})
-
-        messages = [{"role": "user", "content": content}]
-        inputs = self.processor.apply_chat_template(
-            messages,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-        ).to(self.model.device)
-
-        with torch.inference_mode():
-            out_ids = self.model.generate(
-                **inputs, max_new_tokens=max_new_tokens, do_sample=True, temperature=0.7
-            )
-        gen_ids = out_ids[:, inputs["input_ids"].shape[1] :]
-        raw = self.processor.batch_decode(gen_ids, skip_special_tokens=True)[0].strip()
-        return _parse_json_lenient(raw)
+        return self.caption_video_frames_batch(
+            [(frame_paths, prompt_text)],
+            max_frames=max_frames,
+            max_side_px=max_side_px,
+            max_new_tokens=max_new_tokens,
+        )[0]
 
     def close(self) -> None:
         del self.model
