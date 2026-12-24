@@ -18,6 +18,6 @@ Generate strictly valid JSON with:
      - `producer_spec`: Concrete producer brief with BPM, key/scale, drum bank or instrument choices, and mix vibe.
      - `strict_constraint`: Structural or negative constraints (e.g., *"keep drums sparse for the first 4 bars, then lift at bar 5; keep the high end warm and filtered"*).
 2. **`thinking`** *(130–240 words)*: Write a concrete, visually-grounded, forward-looking composer plan from the perspective of a composer looking directly at the **attached photograph**:
-   - **First 1–2 sentences (Concrete Visual Read):** Explicitly name what you actually see in the photo (subjects, setting, lighting/colors, mood/energy — NO generic filler like *"Contemplating the quiet stillness of the scene"*!).
+   - **First 1–2 sentences (Concrete Visual Read):** Explicitly name what you actually see in the photo (subjects, setting, lighting/colors, mood/energy — NO generic filler like *"Contemplating the quiet stillness of the scene"*!). Vary your opening sentence naturally (do NOT always start with *"The photograph displays..."*).
    - **Visual → Musical Plan:** Explain how those concrete visual cues justify this exact genre, `setcpm` tempo (~{bpm:.1f} BPM), key & chord progression, instruments/drum banks, rhythmic pocket, EQ/reverb/orbit mix, and bar-by-bar arrangement over {duration_sec:.1f}s matching the Strudel code 1-to-1.
    - Never mention audio, listening, transcribing, a metadata brief, or "the given code".

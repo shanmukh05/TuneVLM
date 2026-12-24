@@ -15,7 +15,7 @@ FORBIDDEN_AUDIO_LEAK_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(transcrib\w*|original track|source track|reference track|input wav|rendered wav|previous round|previous attempt|soundtrack says|the clip sounds like)\b",
+        r"\b(transcrib\w*|original track|source track|reference track|input wav|rendered wav|previous round|previous attempt|soundtrack says|the clip sounds like|cuts_json|scene cut detector)\b",
         re.IGNORECASE,
     ),
 ]
