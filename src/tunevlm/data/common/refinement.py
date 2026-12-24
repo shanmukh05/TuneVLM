@@ -156,7 +156,7 @@ def evaluate_and_record_attempt(
             round_idx=round_idx,
             mini_batch_id=mini_batch_id,
             model=model,
-            execution_mode=execution_mode if execution_mode in {"batch", "realtime", "agy"} else "realtime",
+            execution_mode="batch" if execution_mode == "batch" else "realtime",
             thinking_level=thinking_level,
             compile_valid=False,
             verify_stage="api",
@@ -176,7 +176,7 @@ def evaluate_and_record_attempt(
                         sample_id=record.sample_id,
                         round_idx=round_idx,
                         model=model,
-                        execution_mode=execution_mode if execution_mode in {"batch", "realtime", "agy"} else "realtime",
+                        execution_mode="batch" if execution_mode == "batch" else "realtime",
                         usage=usage,
                         cost_usd=cost_usd,
                     )
@@ -231,7 +231,7 @@ def evaluate_and_record_attempt(
             round_idx=round_idx,
             mini_batch_id=mini_batch_id,
             model=model,
-            execution_mode=execution_mode if execution_mode in {"batch", "realtime", "agy"} else "realtime",
+            execution_mode="batch" if execution_mode == "batch" else "realtime",
             thinking_level=thinking_level,
             compile_valid=ver.valid and text_ok,
             verify_stage=ver.stage if ver.valid else "verify",
@@ -261,7 +261,7 @@ def evaluate_and_record_attempt(
                     sample_id=record.sample_id,
                     round_idx=round_idx,
                     model=model,
-                    execution_mode=execution_mode if execution_mode in {"batch", "realtime", "agy"} else "realtime",
+                    execution_mode="batch" if execution_mode == "batch" else "realtime",
                     usage=usage,
                     cost_usd=cost_usd,
                 )
@@ -345,7 +345,7 @@ def evaluate_and_record_attempt(
         round_idx=round_idx,
         mini_batch_id=mini_batch_id,
         model=model,
-        execution_mode=execution_mode if execution_mode in {"batch", "realtime", "agy"} else "realtime",
+        execution_mode="batch" if execution_mode == "batch" else "realtime",
         thinking_level=thinking_level,
         compile_valid=render_res.valid,
         verify_stage=render_res.verification.stage
@@ -384,7 +384,7 @@ def evaluate_and_record_attempt(
         sample_id=record.sample_id,
         round_idx=round_idx,
         model=model,
-        execution_mode=execution_mode if execution_mode in {"batch", "realtime", "agy"} else "realtime",
+        execution_mode="batch" if execution_mode == "batch" else "realtime",
         usage=usage,
         cost_usd=cost_usd,
     )
@@ -461,7 +461,7 @@ def apply_enrichment_result(
                 sample_id=record.sample_id,
                 round_idx=99,
                 model=model,
-                execution_mode=execution_mode if execution_mode in {"batch", "realtime", "agy"} else "realtime",
+                execution_mode="batch" if execution_mode == "batch" else "realtime",
                 usage=usage,
                 cost_usd=cost_usd,
             )
@@ -470,11 +470,6 @@ def apply_enrichment_result(
 
     best = record.best_attempt
     if api_error or not parsed_response or best is None:
-        if api_error:
-            print(
-                f"[enrich] Warning: {record.sample_id} ({model}) failed: {api_error}",
-                flush=True,
-            )
         return False
 
     thinking = str(parsed_response.get("thinking", "")).strip()

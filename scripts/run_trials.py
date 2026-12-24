@@ -449,7 +449,6 @@ def collect_image_items(
                 "short_id": stem,
                 "modality": "image",
                 "prompt": prompt_text,
-                "image_path": img_path,
                 "image_jpeg_b64": b64,
                 "duration_sec": duration_sec,
                 "out_dir": out_dir,
@@ -533,98 +532,6 @@ def collect_video_items(
     return items
 
 
-def run_agy_trial_inference(
-    items: list[dict[str, Any]],
-    *,
-    model: str,
-    with_docs: bool = True,
-    max_attempts: int = 2,
-    max_video_frames: int = 8,
-) -> list[dict[str, Any]]:
-    """Run multimodal trial inference locally via Antigravity CLI (`agy`) instead of Modal vLLM."""
-    from tunevlm.data.common.agy_client import resolve_agy_model, run_agy_prompt
-    from tunevlm.eval.provider_eval import _parse_provider_text, build_provider_system_prompt
-    from tunevlm.strudel.verifier import StrudelVerifier
-    from tunevlm.train.config import load_train_config
-
-    tcfg = load_train_config("eval_frozen")
-    sys_prompt = build_provider_system_prompt(tcfg.get("system_prompt", ""), with_docs=with_docs)
-    agy_model = resolve_agy_model(model)
-    verifier = StrudelVerifier()
-    results: list[dict[str, Any]] = []
-
-    for it in items:
-        t0 = time.perf_counter()
-        tmp_dir: tempfile.TemporaryDirectory[str] | None = None
-        media_paths: list[Path] = []
-        try:
-            if it["modality"] == "image" and it.get("image_path"):
-                media_paths = [Path(it["image_path"])]
-            elif it["modality"] == "video" and it.get("frames_jpeg_b64"):
-                frames = list(it["frames_jpeg_b64"])
-                if len(frames) > max_video_frames:
-                    step = (len(frames) - 1) / max(max_video_frames - 1, 1)
-                    frames = [frames[round(i * step)] for i in range(max_video_frames)]
-                tmp_dir = tempfile.TemporaryDirectory(prefix="tunevlm-agy-frames-")
-                for idx, b64 in enumerate(frames):
-                    fp = Path(tmp_dir.name) / f"frame_{idx:02d}.jpg"
-                    fp.write_bytes(base64.b64decode(b64))
-                    media_paths.append(fp)
-
-            candidates: list[dict[str, Any]] = []
-            prompt_tokens = 0
-            cur_prompt = it["prompt"]
-            cur_media = media_paths
-            for att_idx in range(max(1, max_attempts)):
-                raw_text, _, usage = run_agy_prompt(
-                    model=agy_model,
-                    system_prefix=sys_prompt,
-                    media_paths=cur_media,
-                    prompt_text=cur_prompt,
-                )
-                prompt_tokens += usage.prompt_tokens
-                thinking, code = _parse_provider_text(raw_text)
-                candidates.append(
-                    {
-                        "candidate_index": att_idx,
-                        "output_tokens": usage.output_tokens,
-                        "finish_reason": "stop",
-                        "thinking": thinking,
-                        "strudel_code": code,
-                        "raw_output": raw_text,
-                    }
-                )
-                if att_idx + 1 >= max_attempts:
-                    break
-                ver = verifier.verify(code)
-                if ver.valid:
-                    break
-                cur_media = []
-                cur_prompt = (
-                    f"Original request:\n{it['prompt']}\n\n"
-                    f"Your Strudel JS failed verification with error:\n{ver.error}\n\n"
-                    f"Previous code:\n```js\n{code}\n```\n\n"
-                    "Fix the script so it compiles cleanly with valid verified sounds and output "
-                    "ONLY the complete fixed Strudel JS."
-                )
-
-            gen_sec = round(time.perf_counter() - t0, 2)
-            results.append(
-                {
-                    "item_id": it["item_id"],
-                    "model_path": f"agy:{agy_model}",
-                    "adapter_path": None,
-                    "prompt_tokens": prompt_tokens,
-                    "batch_generation_sec": gen_sec,
-                    "candidates": list(reversed(candidates)),
-                }
-            )
-        finally:
-            if tmp_dir is not None:
-                tmp_dir.cleanup()
-    return results
-
-
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run TuneVLM trials on Text, Image, and/or Silent Video inputs.")
     p.add_argument(
@@ -642,17 +549,6 @@ def parse_args() -> argparse.Namespace:
         help=f"Checkpoint preset ({', '.join(MODEL_PRESETS)}) or Modal subdir / HF repo ID.",
     )
     p.add_argument("--adapter", type=str, default="")
-    p.add_argument(
-        "--provider",
-        choices=["modal", "agy"],
-        default="modal",
-        help="Inference backend: 'modal' (TuneVLM vLLM on A100) or 'agy' (local Antigravity CLI).",
-    )
-    p.add_argument(
-        "--no-docs",
-        action="store_true",
-        help="Omit Strudel reference docs from system prompt when using --provider agy.",
-    )
     p.add_argument("--only", type=str, default="", help="Comma-separated substring filter(s) for item IDs/filenames.")
     p.add_argument("--prompt", type=str, default="", help="Optional prompt override for image/video items.")
     p.add_argument("--cuts", type=str, default="", help="Optional comma-separated cut timestamps (seconds) for video.")
@@ -727,47 +623,36 @@ def main() -> None:
         flush=True,
     )
 
-    t_modal = time.perf_counter()
-    if args.provider == "agy":
-        agy_model = args.model if args.model not in MODEL_PRESETS else "gemini-4-hydrogen-medium"
-        infer_results = run_agy_trial_inference(
-            items,
-            model=agy_model,
-            with_docs=not args.no_docs,
-            max_attempts=args.candidates,
-        )
-        modal_wall_sec = round(time.perf_counter() - t_modal, 2)
-        print(f"[agy] Inference finished in {modal_wall_sec}s (model={agy_model}).", flush=True)
-    else:
-        modal_payload = []
-        for it in items:
-            entry: dict[str, Any] = {
-                "item_id": it["item_id"],
-                "modality": it["modality"],
-                "prompt": it["prompt"],
-                "duration_sec": it["duration_sec"],
-            }
-            if it["modality"] == "image":
-                entry["image_jpeg_b64"] = it["image_jpeg_b64"]
-            elif it["modality"] == "video":
-                entry["frames_jpeg_b64"] = it["frames_jpeg_b64"]
-                entry["fps"] = it["fps"]
-            modal_payload.append(entry)
+    modal_payload = []
+    for it in items:
+        entry: dict[str, Any] = {
+            "item_id": it["item_id"],
+            "modality": it["modality"],
+            "prompt": it["prompt"],
+            "duration_sec": it["duration_sec"],
+        }
+        if it["modality"] == "image":
+            entry["image_jpeg_b64"] = it["image_jpeg_b64"]
+        elif it["modality"] == "video":
+            entry["frames_jpeg_b64"] = it["frames_jpeg_b64"]
+            entry["fps"] = it["fps"]
+        modal_payload.append(entry)
 
-        with modal_app.run():
-            infer_results = run_vllm_multimodal_infer_remote.remote(
-                items=modal_payload,
-                model_path=model_path,
-                adapter_path=adapter_path,
-                temperature=args.temperature,
-                top_p=args.top_p,
-                top_k=args.top_k,
-                max_new_tokens=args.max_new_tokens,
-                num_candidates=args.candidates,
-                seed=args.seed,
-            )
-        modal_wall_sec = round(time.perf_counter() - t_modal, 2)
-        print(f"[modal] Batched inference finished in {modal_wall_sec}s.", flush=True)
+    t_modal = time.perf_counter()
+    with modal_app.run():
+        infer_results = run_vllm_multimodal_infer_remote.remote(
+            items=modal_payload,
+            model_path=model_path,
+            adapter_path=adapter_path,
+            temperature=args.temperature,
+            top_p=args.top_p,
+            top_k=args.top_k,
+            max_new_tokens=args.max_new_tokens,
+            num_candidates=args.candidates,
+            seed=args.seed,
+        )
+    modal_wall_sec = round(time.perf_counter() - t_modal, 2)
+    print(f"[modal] Batched inference finished in {modal_wall_sec}s.", flush=True)
 
     by_id = {r["item_id"]: r for r in infer_results}
     summary_rows: list[dict[str, Any]] = []
