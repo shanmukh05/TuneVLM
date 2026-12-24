@@ -132,8 +132,9 @@ def transcribe_stage_on_volume(
     overwrite: bool = False,
     push_hf: bool = True,
     hf_repo: str = "code2music-omni",
+    data_root_subdir: str = "",
 ) -> dict:
-    """Transcribe every WAV in `/vol/tunelm-v2-data/stages/<stage_id>/manifest.parquet` to `.mid` + aligned `.txt`, then push to HF."""
+    """Transcribe every WAV in `/vol/tunelm-v2-data[/<subdir>]/stages/<stage_id>/manifest.parquet` to `.mid` + aligned `.txt`, then optionally push to HF."""
     import pandas as pd
     import torch
     from muscriptor.transcription_model import TranscriptionModel
@@ -141,7 +142,8 @@ def transcribe_stage_on_volume(
 
     from tunevlm.data.common.midi_sheet import build_aligned_midi_sheet
 
-    data_root = Path("/vol/tunelm-v2-data")
+    base_vol = Path("/vol/tunelm-v2-data")
+    data_root = (base_vol / data_root_subdir) if data_root_subdir else base_vol
     sdir = data_root / "stages" / stage_id
     manifest_p = sdir / "manifest.parquet"
     if not manifest_p.is_file():
@@ -330,6 +332,7 @@ def transcribe_stage(
     limit: int = 0,
     overwrite: bool = False,
     no_push_hf: bool = False,
+    data_root_subdir: str = "",
 ):
     sid = STAGE_ALIASES.get(stage.strip().lower(), stage.strip())
     res = transcribe_stage_on_volume.remote(
@@ -337,6 +340,7 @@ def transcribe_stage(
         limit=(limit or None),
         overwrite=overwrite,
         push_hf=not no_push_hf,
+        data_root_subdir=data_root_subdir,
     )
     print(res)
 
@@ -346,6 +350,7 @@ def launch_all_stages(
     stages: str = "01_text_to_strudel,03_image_to_strudel,04_video_to_strudel",
     overwrite: bool = False,
     no_push_hf: bool = False,
+    data_root_subdir: str = "",
 ):
     """Spawn parallel detached Modal L40S MIDI + .txt + HF-upload jobs for all requested stages."""
     stage_list = [STAGE_ALIASES.get(s.strip().lower(), s.strip()) for s in stages.split(",") if s.strip()]
@@ -356,9 +361,10 @@ def launch_all_stages(
             limit=None,
             overwrite=overwrite,
             push_hf=not no_push_hf,
+            data_root_subdir=data_root_subdir,
         )
         calls.append((sid, fc.object_id))
-        print(f"Spawned {sid}: call_id={fc.object_id}", flush=True)
+        print(f"Spawned {sid} (subdir={data_root_subdir or 'root'}): call_id={fc.object_id}", flush=True)
     print(f"All {len(calls)} detached Modal L40S MIDI jobs submitted cleanly.")
 
 
