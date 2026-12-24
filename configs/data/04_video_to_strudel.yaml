@@ -110,11 +110,11 @@ sample_prep:
 # ==============================================================================
 teacher_gen:
   model: "gemini-4-hydrogen"
-  thinking_level: "medium"
+  thinking_level: "low"
   refine_thinking_level: "low"
   task_prompt_file: "wf_c_video_to_strudel.md"
   refine_prompt_file: "wf_c_refine.md"
   minimal_prompt_share: 0.70
   director_text_share: 0.30
   max_refinement_loops: 1
-  mini_batch_size: 250
+  mini_batch_size: 500
