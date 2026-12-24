@@ -393,6 +393,57 @@ def run_merge_remote(
 
 
 @app.function(
+    image=train_image,
+    cpu=4,
+    memory=16384,
+    timeout=3600,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_push_hub_remote(
+    primary_subdir: str,
+    repo_id: str,
+    adapter_subdir: str | None = None,
+    summary_subpath: str | None = None,
+    private: bool = True,
+    commit_message: str = "Upload TuneVLM final verified checkpoint",
+) -> dict:
+    from tunevlm.train.tracking import push_checkpoint_to_hf
+
+    data_vol.reload()
+    ckpt_root = Path("/vol/tunelm-v2-data/checkpoints")
+    primary_dir = Path(primary_subdir) if Path(primary_subdir).is_absolute() else ckpt_root / primary_subdir
+    if not primary_dir.is_dir():
+        raise FileNotFoundError(f"Primary checkpoint directory not found on Modal volume: {primary_dir}")
+    adapter_dir = None
+    if adapter_subdir:
+        cand = Path(adapter_subdir) if Path(adapter_subdir).is_absolute() else ckpt_root / adapter_subdir
+        if cand.is_dir():
+            adapter_dir = cand
+    summary_file = None
+    if summary_subpath:
+        cand = Path(summary_subpath) if Path(summary_subpath).is_absolute() else ckpt_root / summary_subpath
+        if cand.is_file():
+            summary_file = cand
+    pushed = push_checkpoint_to_hf(
+        repo_id=repo_id,
+        primary_dir=primary_dir,
+        adapter_dir=adapter_dir,
+        summary_file=summary_file,
+        private=private,
+        commit_message=commit_message,
+    )
+    return {
+        "hf_hub_repo": pushed,
+        "primary_dir": str(primary_dir),
+        "adapter_dir": str(adapter_dir) if adapter_dir else None,
+        "summary_file": str(summary_file) if summary_file else None,
+        "private": private,
+    }
+
+
+@app.function(
     image=grpo_vllm_image,
     gpu="H100:2",
     cpu=14,
@@ -527,6 +578,26 @@ def merge_adapter(
         merged_output_subdir,
         base_model_id,
         push_to_hub_repo or None,
+    )
+    print(json.dumps(res, indent=2))
+
+
+@app.local_entrypoint()
+def push_hub(
+    primary_subdir: str = "tunevlm_gemma4_12b_stage3_grpo/merged_model",
+    repo_id: str = "tensorfiend/tunevlm-gemma4-12b",
+    adapter_subdir: str = "tunevlm_gemma4_12b_stage3_grpo/final_adapter",
+    summary_subpath: str = "tunevlm_gemma4_12b_stage3_grpo/grpo_summary.json",
+    private: bool = True,
+    commit_message: str = "Upload TuneVLM Stage 3 GRPO final verified checkpoint",
+) -> None:
+    res = run_push_hub_remote.remote(
+        primary_subdir=primary_subdir,
+        repo_id=repo_id,
+        adapter_subdir=adapter_subdir or None,
+        summary_subpath=summary_subpath or None,
+        private=private,
+        commit_message=commit_message,
     )
     print(json.dumps(res, indent=2))
 
