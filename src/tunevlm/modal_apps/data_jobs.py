@@ -987,6 +987,91 @@ def finalize_v21_dataset(
     print(json.dumps(res, indent=2))
 
 
+@app.function(
+    image=cpu_image,
+    cpu=8,
+    memory=16384,
+    timeout=1800,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+)
+def build_stage2_media_tar_remote(max_frames: int = 24) -> dict:
+    """Pack train_sft_stage2.jsonl + all referenced images & sampled video frames into a single fast .tar on Modal Volume."""
+    import json
+    import tarfile
+    import time
+
+    root = Path("/vol/tunelm-v2-data")
+    train_jsonl = root / "packed" / "train_sft_stage2.jsonl"
+    out_tar = root / "_code_bundles" / "stage2_v21_media.tar"
+    out_tar.parent.mkdir(parents=True, exist_ok=True)
+
+    def _sub_idx(n: int, k: int) -> list[int]:
+        if n <= k:
+            return list(range(n))
+        if k <= 1:
+            return [0]
+        return [round(i * (n - 1) / (k - 1)) for i in range(k)]
+
+    needed: set[str] = set()
+    with train_jsonl.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            for p in row.get("images") or []:
+                if p:
+                    needed.add(p)
+            vframes = [p for p in (row.get("video_frames") or []) if p]
+            if vframes:
+                for idx in _sub_idx(len(vframes), max_frames):
+                    needed.add(vframes[idx])
+
+    t0 = time.monotonic()
+    file_list = sorted(needed)
+    print(f"[tar-stage2] Reading {len(file_list)} media files in parallel (32 threads) -> /tmp/stage2_v21_media.tar...", flush=True)
+    import io
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor
+
+    tmp_tar = Path("/tmp/stage2_v21_media.tar")
+
+    def _read_one(rel: str) -> tuple[str, bytes]:
+        disk_rel = "stages/" + rel[len("samples/"):] if rel.startswith("samples/") else rel
+        src = root / disk_rel
+        return rel, src.read_bytes()
+
+    added = 0
+    with tarfile.open(tmp_tar, "w") as tf:
+        tf.add(train_jsonl, arcname="packed/train_sft_stage2.jsonl")
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            for rel, data in pool.map(_read_one, file_list):
+                ti = tarfile.TarInfo(name=rel)
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+                added += 1
+                if added % 4000 == 0:
+                    print(f"[tar-stage2] packed {added}/{len(file_list)} ({time.monotonic()-t0:.1f}s)", flush=True)
+
+    size_mb = tmp_tar.stat().st_size / (1024 * 1024)
+    print(f"[tar-stage2] Copying {size_mb:.1f} MB tar to Modal Volume {out_tar}...", flush=True)
+    shutil.copy2(tmp_tar, out_tar)
+    tmp_tar.unlink(missing_ok=True)
+    data_vol.commit()
+    dt = time.monotonic() - t0
+    res = {"tar_path": str(out_tar), "files": added + 1, "size_mb": round(size_mb, 1), "elapsed_sec": round(dt, 1)}
+    print("[tar-stage2] DONE:", res, flush=True)
+    return res
+
+
+@app.local_entrypoint()
+def pack_stage2_media_tar() -> None:
+    """Create a single fast-download .tar of Stage 2 training media on Modal Volume."""
+    import json
+
+    print(json.dumps(build_stage2_media_tar_remote.remote(), indent=2))
+
+
 @app.local_entrypoint()
 def generate_parallel(
     stages: str = "2a,2b",

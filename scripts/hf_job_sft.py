@@ -174,15 +174,15 @@ def main() -> None:
     print("[hf-sft] GPU info:", flush=True)
     subprocess.run(["nvidia-smi"], check=False)
 
-    # Verify mounted HF dataset volume
+    # Verify local NVMe dataset (extracted from fast single-file tar or mounted at --data-root)
     data_root = Path(args.data_root)
     train_jsonl = data_root / "packed" / "train_sft_stage2.jsonl"
     if not train_jsonl.is_file():
         raise FileNotFoundError(
-            f"Mounted HF dataset missing {train_jsonl}. Contents of {data_root}: "
+            f"Missing {train_jsonl}. Contents of {data_root}: "
             f"{list(data_root.iterdir()) if data_root.exists() else 'MISSING'}"
         )
-    print(f"[hf-sft] Verified mounted dataset: {train_jsonl} ({train_jsonl.stat().st_size / 1e6:.1f} MB)", flush=True)
+    print(f"[hf-sft] Verified local NVMe dataset: {train_jsonl} ({train_jsonl.stat().st_size / 1e6:.1f} MB)", flush=True)
 
     from tunevlm.train.config import load_train_config
     from tunevlm.train.sft import run_sft_stage
@@ -210,7 +210,7 @@ def main() -> None:
         flush=True,
     )
 
-    if not args.no_stage_local:
+    if not args.no_stage_local and str(data_root) == "/data":
         local_data = _stage_sft_media_to_local_nvme(
             src_root=data_root,
             dst_root=work_dir / "local_data",

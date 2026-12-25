@@ -123,11 +123,12 @@ def main() -> None:
     smoke_flag = f" --smoke-steps {args.smoke_steps}" if args.smoke_steps is not None else ""
     train_flags = (
         f" --batch-size {args.batch_size} --grad-accum {args.grad_accum} "
-        f"--num-workers {args.num_workers}{smoke_flag}"
+        f"--num-workers {args.num_workers} --no-stage-local{smoke_flag}"
     )
+    media_tar_remote = "_code_bundles/stage2_v21_media.tar"
     bootstrap_cmd = (
         "set -euo pipefail && "
-        "mkdir -p /work/app /work/hf_cache && "
+        "mkdir -p /work/app /work/hf_cache /work/local_data && "
         "pip install -q --break-system-packages uv && "
         "uv pip install --python $(which python3) --break-system-packages --no-cache "
         "'transformers>=5.10.0' 'peft>=0.14.0' 'accelerate>=1.4.0' 'liger-kernel>=0.5.10' "
@@ -135,8 +136,11 @@ def main() -> None:
         "'pyyaml>=6.0.2' 'pydantic>=2.9.0' 'rich>=13.9.0' 'sentencepiece' 'protobuf' 'safetensors' 'modal' && "
         f"modal volume get --force {args.modal_volume} {remote_bundle} /work/bundle.tar.gz && "
         "tar -xzf /work/bundle.tar.gz -C /work/app && "
+        f"echo '[hf-sft] Downloading pre-packed Stage 2 media tar from Modal Volume...' && "
+        f"modal volume get --force {args.modal_volume} {media_tar_remote} /work/stage2_media.tar && "
+        "tar -xf /work/stage2_media.tar -C /work/local_data && rm -f /work/stage2_media.tar && "
         "export PYTHONPATH=/work/app/src:${PYTHONPATH:-} && "
-        f"python3 /work/app/scripts/hf_job_sft.py --stage {args.stage} --data-root /data "
+        f"python3 /work/app/scripts/hf_job_sft.py --stage {args.stage} --data-root /work/local_data "
         f"--work-dir /work --modal-volume {args.modal_volume}{train_flags}"
     )
 
@@ -155,14 +159,8 @@ def main() -> None:
         "PYTHONUNBUFFERED": "1",
     }
 
-    volumes = [
-        Volume(
-            type="dataset",
-            source=args.dataset_repo,
-            mount_path="/data",
-            read_only=True,
-        )
-    ]
+    # Local NVMe media is extracted directly from single-file stage2_v21_media.tar (~5s, zero FUSE latency!)
+    volumes = None
 
     if args.dry_run:
         print("[launch-hf] DRY RUN config:")
