@@ -102,4 +102,4 @@ teacher_gen:
     producer_spec: 0.35
     strict_constraint: 0.30
   max_refinement_loops: 1
-  mini_batch_size: 1500
+  mini_batch_size: 750

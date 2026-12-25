@@ -235,6 +235,39 @@ class GeminiTeacherClient:
             )
             return None
 
+    def warm_implicit_prefix_cache(
+        self,
+        *,
+        system_prefix: str,
+        thinking_level: str = "low",
+    ) -> bool:
+        """Fire one tiny request with the exact system_prefix to warm Gemini implicit prefix caching (~$0.03)."""
+        if not system_prefix:
+            return False
+        try:
+            from google.genai import types
+
+            client = self._ensure_client()
+            resp = client.models.generate_content(
+                model=self.model,
+                contents=[types.Content(role="user", parts=[types.Part.from_text(text="Reply OK.")])],
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prefix,
+                    max_output_tokens=32,
+                    thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
+                ),
+            )
+            um = parse_usage_metadata(getattr(resp, "usage_metadata", None))
+            print(
+                f"[gemini] Warmed implicit prefix cache for {self.model} "
+                f"(prompt={um.prompt_tokens}, cached={um.cached_tokens}, hit={um.cache_hit_ratio*100:.1f}%)",
+                flush=True,
+            )
+            return True
+        except Exception as exc:
+            print(f"[gemini] Warning: implicit cache warmup skipped ({exc})", flush=True)
+            return False
+
     def generate_realtime(
         self,
         *,

@@ -339,9 +339,19 @@ def run_phase_b_generation(
         )
 
     # 3. Enqueue & run pending Round 0 and Refining Round 1..max_loops mini-batches
+    warmed_prefix = False
     rounds_to_run = [only_round] if only_round is not None else list(range(0, max_loops + 1))
     for round_idx in rounds_to_run:
         if round_idx < 0 or round_idx > max_loops:
+            continue
+        # Wait for all shards of earlier rounds to finish before creating the next round's Batch
+        # so R1 repairs consolidate into one large warm-cached Batch job instead of tiny cold shards.
+        if round_idx > 0 and any(
+            b.phase == "transcribe"
+            and b.round_idx < round_idx
+            and b.status in {"created", "submitted", "running"}
+            for b in batches
+        ):
             continue
         eligible = [
             sid_k
@@ -409,6 +419,11 @@ def run_phase_b_generation(
                 active_count = sum(1 for b in batches if b.status in {"submitted", "running"})
                 if active_count >= max_concurrent:
                     break
+                if not cached_content_name and not warmed_prefix:
+                    client.warm_implicit_prefix_cache(
+                        system_prefix=system_prefix, thinking_level=t_level
+                    )
+                    warmed_prefix = True
                 submit_mini_batch_async(
                     batch,
                     stage_path=sdir,
@@ -422,8 +437,17 @@ def run_phase_b_generation(
                 )
                 save_batch_state(sdir, batches)
 
-    # 4. Call-2 text-only enrichment pass: Verified Strudel -> Student <think> + User Prompts (ZERO audio, NO strudel_llms.txt!)
-    if sid in ENRICH_HANDLERS and (only_round is None or only_round == 99):
+    # 4. Call-2 enrichment pass: Verified Strudel (+ image/video frames) -> Student <think> + User Prompts
+    has_active_transcribe = any(
+        b.phase == "transcribe" and b.status in {"created", "submitted", "running"}
+        for b in batches
+    )
+    has_pending_transcribe = any(rec.status in {"pending", "refining"} for rec in records.values())
+    if (
+        sid in ENRICH_HANDLERS
+        and (only_round is None or only_round == 99)
+        and (only_round == 99 or (not has_active_transcribe and not has_pending_transcribe))
+    ):
         enrich_builder_fn, enrich_schema_prefix_fn = ENRICH_HANDLERS[sid]
         enrich_schema_cls, enrich_prefix = enrich_schema_prefix_fn(cfg)
         eligible_enrich = [

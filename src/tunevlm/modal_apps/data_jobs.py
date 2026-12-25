@@ -576,6 +576,130 @@ def orchestrate_stage_remote(
     return out
 
 
+@app.function(
+    image=cpu_image,
+    cpu=8,
+    memory=16384,
+    timeout=3600 * 24,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_phase_b_stages(
+    stages: str = "2a,2b",
+    tier: str = "mvp",
+    mode: str = "batch",
+    data_root_subdir: str = "",
+    model_override: str = "",
+    thinking_level: str = "",
+) -> dict:
+    """Run Phase B Gemini Batch loop across one or more stages in a single Modal CPU container.
+
+    Submits all stages' R0 batches back-to-back after warming the shared implicit prefix cache,
+    polls & renders completed batches without volume-commit collisions, then runs consolidated R1
+    and Call-2 visual enrichment batches until all stages complete.
+    """
+    import time
+
+    from tunevlm.data.common.config import load_stage_config, resolve_stage_id
+    from tunevlm.data.common.config import stage_dir as _stage_dir
+    from tunevlm.data.common.refinement import load_candidates
+    from tunevlm.data.common.runner import run_phase_b_generation
+
+    stage_ids = [resolve_stage_id(s) for s in stages.split(",") if s.strip()]
+    root = (
+        Path("/vol/tunelm-v2-data") / data_root_subdir
+        if data_root_subdir
+        else Path("/vol/tunelm-v2-data")
+    )
+
+    cfgs: dict[str, dict] = {}
+    for sid in stage_ids:
+        cfg = load_stage_config(
+            sid,
+            tier=tier,
+            data_root=root,
+            model_override=(model_override or None),
+            execution_mode=mode,
+        )
+        cfg["paths"]["strudel_asset_cache"] = "/strudel-cache"
+        if thinking_level:
+            cfg["teacher"]["thinking_level"] = thinking_level
+            cfg.setdefault("teacher_gen", {})["thinking_level"] = thinking_level
+        cfgs[sid] = cfg
+        print(
+            f"[modal-phase-b] Configured {sid} (subdir={data_root_subdir or 'root'}, "
+            f"model={cfg['teacher_gen'].get('model') or cfg['teacher']['model']}, "
+            f"thinking={cfg['teacher_gen'].get('thinking_level') or cfg['teacher']['thinking_level']}, "
+            f"mb_size={cfg['teacher_gen'].get('mini_batch_size')}, "
+            f"enrich={cfg['teacher'].get('enrich_model')}, mode={mode})",
+            flush=True,
+        )
+
+    summaries: dict[str, dict] = {}
+    done_stages: set[str] = set()
+    poll_sec = 60
+
+    for iteration in range(1, 2000):
+        for sid in stage_ids:
+            if sid in done_stages:
+                continue
+            cfg = cfgs[sid]
+            summary = run_phase_b_generation(
+                cfg,
+                wait_for_batches=False,
+                enable_neural_scorers=False,
+            )
+            data_vol.commit()
+            strudel_vol.commit()
+            summaries[sid] = summary
+            print(f"[modal-phase-b] iter={iteration} {sid}: {summary}", flush=True)
+
+            counts = summary.get("status_counts") or {}
+            active = int(summary.get("active_batches") or 0)
+            pending_work = int(counts.get("pending", 0)) + int(counts.get("refining", 0))
+            if active == 0 and pending_work == 0:
+                recs = load_candidates(_stage_dir(cfg))
+                need_enrich = sum(
+                    1
+                    for r in recs.values()
+                    if r.status in {"accepted", "accepted_floor"}
+                    and r.best_attempt is not None
+                    and bool(r.best_attempt.strudel_code)
+                    and not r.best_attempt.thinking
+                )
+                if need_enrich == 0:
+                    done_stages.add(sid)
+                    print(f"[modal-phase-b] {sid} COMPLETED cleanly: {summary}", flush=True)
+
+        if len(done_stages) >= len(stage_ids):
+            break
+        time.sleep(poll_sec)
+
+    print(f"[modal-phase-b] ALL STAGES COMPLETE: {summaries}", flush=True)
+    return summaries
+
+
+@app.local_entrypoint()
+def generate_parallel(
+    stages: str = "2a,2b",
+    tier: str = "mvp",
+    mode: str = "batch",
+    data_root_subdir: str = "v21",
+    model: str = "",
+    thinking_level: str = "",
+) -> None:
+    """Spawn a single detached Modal CPU Phase B Gemini Batch orchestrator across stages."""
+    fc = run_phase_b_stages.spawn(
+        stages, tier, mode, data_root_subdir, model, thinking_level
+    )
+    print(
+        f"[modal] Spawned Phase B Gemini Batch orchestrator for stages={stages} "
+        f"(subdir={data_root_subdir or 'root'}) -> call_id={fc.object_id}"
+    )
+    print("[modal] Monitor live at https://modal.com/apps")
+
+
 @app.local_entrypoint()
 def prepare_parallel(
     stages: str = "1a,2a,2b",
