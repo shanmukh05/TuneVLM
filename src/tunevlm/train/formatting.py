@@ -140,11 +140,16 @@ def _resolve_video_parts(
         if mp4_resolved is not None:
             return [{"type": "video", "video": str(mp4_resolved)}]
 
+    sampled_raw_frames = (
+        [raw_frames[idx] for idx in _subsample_indices(len(raw_frames), max_video_frames)]
+        if raw_frames
+        else []
+    )
     resolved_frames = [
         fp
         for fp in (
             resolve_media_path(f_rel, data_root=data_root, hf_dataset_repo=hf_dataset_repo)
-            for f_rel in raw_frames
+            for f_rel in sampled_raw_frames
         )
         if fp is not None
     ]

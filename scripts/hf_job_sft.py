@@ -218,6 +218,8 @@ def main() -> None:
             max_frames=int(cfg.get("video", {}).get("max_frames", 24)),
         )
         cfg["paths"]["data_root"] = str(local_data)
+    # All Stage 2 media is already on fast local NVMe — disable silent network fallback!
+    cfg["paths"]["hf_dataset_repo"] = None
     output_subdir = str(tcfg["output_subdir"])
     resume_rel = tcfg.get("resume_adapter_path")
 
