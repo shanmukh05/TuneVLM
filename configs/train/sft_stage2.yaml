@@ -21,7 +21,7 @@ training:
   logging_steps: 10
   save_strategy: "steps"
   save_steps: 100
-  save_total_limit: 3
+  save_total_limit: 6
   dataloader_num_workers: 4
   dataloader_pin_memory: true
   dataloader_persistent_workers: true
@@ -30,5 +30,5 @@ training:
   mask_prompt_and_earlier_turns: true
   resume_adapter_path: "tunevlm_gemma4_12b_stage1_sft/final_adapter"
   merge_on_complete: true              # Merge Stage 2 LoRA into a standalone base for Stage 3 GRPO
-  output_subdir: "tunevlm_gemma4_12b_stage2_multimodal"
+  output_subdir: "tunevlm_gemma4_12b_stage2_v21"
   hub_repo_id: "tensorfiend/tunevlm-gemma4-12b-sft2"
