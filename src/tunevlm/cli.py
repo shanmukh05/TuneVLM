@@ -332,6 +332,7 @@ def _cmd_viewer(args: argparse.Namespace) -> None:
         host=args.host,
         port=args.port,
         modal_volume_name=args.modal_volume,
+        modal_subdir=args.modal_subdir,
         hf_repo_id=hf_repo,
     )
 
@@ -877,6 +878,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--modal-volume",
         default=None,
         help="Optional Modal Volume name (e.g. tunelm-v2-data) for lazy media streaming",
+    )
+    vp.add_argument(
+        "--modal-subdir",
+        default=None,
+        help="Optional subdir inside Modal Volume (e.g. v21) for isolated dataset builds",
     )
     vp.add_argument(
         "--hf-repo",

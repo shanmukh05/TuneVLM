@@ -184,6 +184,7 @@ def create_viewer_app(
     *,
     asset_cache_dir: Path | None = None,
     modal_volume_name: str | None = None,
+    modal_subdir: str | None = None,
     hf_repo_id: str | None = None,
 ) -> FastAPI:
     root = Path(data_root).resolve()
@@ -429,7 +430,12 @@ def create_viewer_app(
 
         # Optional lazy pull from Modal Volume when viewing Modal datasets locally
         if modal_volume_name:
-            cached = (modal_lru / rel_path).resolve()
+            remote_rel = (
+                f"{modal_subdir.strip('/')}/{rel_path}"
+                if (modal_subdir and modal_subdir.strip("/"))
+                else rel_path
+            )
+            cached = (modal_lru / remote_rel).resolve()
             if cached.is_file():
                 return FileResponse(cached)
             try:
@@ -438,12 +444,12 @@ def create_viewer_app(
                 vol = modal.Volume.from_name(modal_volume_name)
                 cached.parent.mkdir(parents=True, exist_ok=True)
                 with cached.open("wb") as fh:
-                    for chunk in vol.read_file(rel_path):
+                    for chunk in vol.read_file(remote_rel):
                         fh.write(chunk)
                 return FileResponse(cached)
             except Exception as exc:
                 raise HTTPException(
-                    404, f"Media not found locally or on Modal Volume: {exc}"
+                    404, f"Media not found locally or on Modal Volume ({remote_rel}): {exc}"
                 ) from exc
 
         raise HTTPException(404, f"Media file not found: {rel_path}")
@@ -458,6 +464,7 @@ def launch_viewer(
     port: int = 8420,
     asset_cache_dir: Path | None = None,
     modal_volume_name: str | None = None,
+    modal_subdir: str | None = None,
     hf_repo_id: str | None = None,
 ) -> None:
     import uvicorn
@@ -466,6 +473,7 @@ def launch_viewer(
         data_root,
         asset_cache_dir=asset_cache_dir,
         modal_volume_name=modal_volume_name,
+        modal_subdir=modal_subdir,
         hf_repo_id=hf_repo_id,
     )
     uvicorn.run(app, host=host, port=port, log_level="info")
