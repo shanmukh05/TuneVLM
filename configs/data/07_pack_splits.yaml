@@ -7,6 +7,7 @@ packing:
   stage2_sources: ["03_image_to_strudel", "04_video_to_strudel"]
   stage3_sources: ["06_rl_pool"]
   stage1_replay_ratio_in_stage2: 0.40
+  minimal_visual_prompt_ratio: 0.70   # 70% unguided visual prompts (forces direct image/video perception) / 30% non-visual complementary/director specs
   frozen_eval_size:
     smoke: 10
     mvp: 100

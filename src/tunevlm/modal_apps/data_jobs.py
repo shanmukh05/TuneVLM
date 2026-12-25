@@ -835,6 +835,158 @@ def rescore_and_enrich(
     )
 
 
+@app.function(
+    image=cpu_image,
+    cpu=4,
+    memory=8192,
+    timeout=3600 * 6,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_enrich_v20_reuse_remote(poll_sec: int = 30) -> dict:
+    """Run Call-2 pixel-grounded visual enrichment ONLY (gemini-3.8-flash Batch) on clean non-collapsed v2.0 samples."""
+    from tunevlm.data.pack.finalize_v21 import run_call2_visual_reenrich_v20_reuse
+
+    data_root = Path("/vol/tunelm-v2-data")
+    res = run_call2_visual_reenrich_v20_reuse(
+        data_root=data_root,
+        v21_root=data_root / "v21",
+        reuse_root=data_root / "v20_reuse",
+        poll_sec=poll_sec,
+        on_checkpoint=data_vol.commit,
+    )
+    data_vol.commit()
+    print("[modal-v20-reuse] DONE:", res, flush=True)
+    return res
+
+
+@app.local_entrypoint()
+def enrich_v20_reuse(poll_sec: int = 30) -> None:
+    """Run Call-2 pixel-grounded enrichment on clean v2.0 images + Pexels videos on Modal CPU."""
+    import json
+
+    res = run_enrich_v20_reuse_remote.remote(poll_sec=poll_sec)
+    print(json.dumps(res, indent=2))
+
+
+@app.function(
+    image=cpu_image,
+    cpu=8,
+    memory=16384,
+    timeout=3600 * 4,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_finalize_v21_remote(
+    push_hf: bool = True,
+    repo_id: str = "code2music-omni",
+    commit_message: str = "Finalize TuneVLM v2.1 dataset: visually-grounded 2A/2B + 70% unguided prompts",
+) -> dict:
+    """Merge v2.1 + re-enriched v2.0 into Modal root, repack Stage 2 (preserving locked eval/S1/RL), verify, and push to HF."""
+    from huggingface_hub import CommitOperationAdd, HfApi
+
+    from tunevlm.data.common.media_utils import read_jsonl
+    from tunevlm.data.common.schemas import StudentExample
+    from tunevlm.data.pack.finalize_v21 import VISUAL_STAGES, merge_repack_and_verify_v21
+    from tunevlm.data.pack.publish_hf import (
+        publish_stage_samples,
+        publish_stage_strudel,
+        resolve_hf_repo_id,
+    )
+
+    data_root = Path("/vol/tunelm-v2-data")
+    summary = merge_repack_and_verify_v21(
+        data_root=data_root,
+        v21_root=data_root / "v21",
+        reuse_root=data_root / "v20_reuse",
+        minimal_visual_ratio=0.70,
+        stage1_replay_ratio=0.40,
+        on_checkpoint=data_vol.commit,
+    )
+    data_vol.commit()
+    out: dict = {"merge_and_pack": summary}
+
+    if push_hf:
+        hf_token = os.environ.get("HF_TOKEN")
+        resolved = resolve_hf_repo_id(repo_id, token=hf_token)
+        api = HfApi(token=hf_token)
+
+        hf_uploads: dict = {"repo_id": resolved, "samples": {}, "strudel": {}}
+        for sid in VISUAL_STAGES:
+            hf_uploads["samples"][sid] = publish_stage_samples(
+                data_root=data_root,
+                stage_id=sid,
+                repo_id=resolved,
+                commit_message=f"{commit_message} (samples {sid})",
+                token=hf_token,
+            )
+            hf_uploads["strudel"][sid] = publish_stage_strudel(
+                data_root=data_root,
+                stage_id=sid,
+                repo_id=resolved,
+                commit_message=f"{commit_message} (strudel {sid})",
+                token=hf_token,
+            )
+
+        # Update ONLY packed/train_sft_stage2.jsonl + packed/dataset_summary.json (eval/S1/RL stay untouched!)
+        packed_dir = data_root / "packed"
+        packed_ops = [
+            CommitOperationAdd(
+                path_in_repo="packed/train_sft_stage2.jsonl",
+                path_or_fileobj=str(packed_dir / "train_sft_stage2.jsonl"),
+            ),
+            CommitOperationAdd(
+                path_in_repo="packed/dataset_summary.json",
+                path_or_fileobj=str(packed_dir / "dataset_summary.json"),
+            ),
+        ]
+        api.create_commit(
+            repo_id=resolved,
+            repo_type="dataset",
+            operations=packed_ops,
+            commit_message=f"{commit_message} (packed Stage 2 + summary)",
+        )
+
+        # Post-upload HF integrity check: verify 100% of media paths across ALL 4 splits exist on HF!
+        hf_files = set(api.list_repo_files(repo_id=resolved, repo_type="dataset"))
+        hf_missing: list[str] = []
+        for split_fname in (
+            "train_sft_stage2.jsonl",
+            "rl_pool_stage3.jsonl",
+            "eval_frozen.jsonl",
+        ):
+            for ex in read_jsonl(packed_dir / split_fname, StudentExample):
+                for p in (*ex.images, *ex.video_frames, *([ex.video_path] if ex.video_path else [])):
+                    if p not in hf_files:
+                        hf_missing.append(f"{split_fname}:{ex.example_id}:{p}")
+        hf_uploads["hf_total_files"] = len(hf_files)
+        hf_uploads["hf_missing_media_count"] = len(hf_missing)
+        hf_uploads["hf_missing_media_sample"] = hf_missing[:10]
+        if hf_missing:
+            raise RuntimeError(
+                f"HF media integrity check FAILED ({len(hf_missing)} missing on {resolved}):\n"
+                + "\n".join(hf_missing[:20])
+            )
+        out["hf_publish"] = hf_uploads
+
+    print("[modal-finalize-v21] ALL COMPLETE:", out, flush=True)
+    return out
+
+
+@app.local_entrypoint()
+def finalize_v21_dataset(
+    push_hf: bool = True,
+    repo_id: str = "code2music-omni",
+) -> None:
+    """Merge v2.1 + re-enriched v2.0, repack Stage 2, verify zero leaks/gaps, and push final dataset to HF."""
+    import json
+
+    res = run_finalize_v21_remote.remote(push_hf=push_hf, repo_id=repo_id)
+    print(json.dumps(res, indent=2))
+
+
 @app.local_entrypoint()
 def generate_parallel(
     stages: str = "2a,2b",

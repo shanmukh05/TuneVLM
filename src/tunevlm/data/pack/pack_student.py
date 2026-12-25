@@ -17,6 +17,19 @@ from tunevlm.data.common.refinement import load_candidates
 from tunevlm.data.common.schemas import QAReviewRecord, SampleRecord, SourceItem, StudentExample
 from tunevlm.data.image_to_strudel.pipeline import pick_minimal_image_prompt
 
+MINIMAL_VIDEO_PROMPTS = [
+    "Score this video in Strudel.",
+    "Compose a Strudel soundtrack for this video.",
+    "Write a Strudel composition that matches the mood and motion of this clip.",
+    "Create an evolving Strudel score fitting this video.",
+    "Score this silent clip in Strudel code.",
+    "Turn the pacing and atmosphere of this video into a Strudel arrangement.",
+]
+
+
+def pick_minimal_video_prompt(sample_id: str) -> str:
+    return random.Random(f"min_vid_{sample_id}").choice(MINIMAL_VIDEO_PROMPTS)
+
 
 def _load_qa_verdicts(stage_path: Path) -> dict[str, QAReviewRecord]:
     verdicts: dict[str, QAReviewRecord] = {}
@@ -80,6 +93,7 @@ def _sample_to_student_examples(
     split: str,
     data_root: Path,
     packed_media: Path,
+    minimal_visual_ratio: float = 0.70,
 ) -> list[StudentExample]:
     best = rec.best_attempt
     if best is None or not best.compile_valid or not best.guardrails.passed or not best.thinking.strip():
@@ -137,7 +151,7 @@ def _sample_to_student_examples(
         )
     elif rec.modality == "image" and rec.image_path:
         imgs = _copy_student_media(data_root, packed_media, [rec.image_path])
-        use_minimal = random.Random(rec.sample_id).random() < 0.40
+        use_minimal = random.Random(rec.sample_id).random() < minimal_visual_ratio
         user_txt = (
             pick_minimal_image_prompt(rec.sample_id)
             if use_minimal
@@ -166,13 +180,16 @@ def _sample_to_student_examples(
             _copy_student_media(data_root, packed_media, [rec.video_path]) if rec.video_path else []
         )
         cuts_str = ", ".join(f"{c.cut_sec:.1f}s" for c in rec.scene_cuts)
-        use_minimal = random.Random(rec.sample_id).random() < 0.40
+        use_minimal = random.Random(rec.sample_id).random() < minimal_visual_ratio
         tail = (
-            "Score this video in Strudel."
+            pick_minimal_video_prompt(rec.sample_id)
             if use_minimal
-            else (best.complementary_text or "Score this video.")
+            else (best.complementary_text or "Score this video in Strudel.")
         )
-        user_txt = f"<video>\n{rec.duration_sec:.1f}s clip, scene cuts at [{cuts_str}]. {tail}"
+        if cuts_str:
+            user_txt = f"<video>\n{rec.duration_sec:.1f}s clip, scene cuts at [{cuts_str}]. {tail}"
+        else:
+            user_txt = f"<video>\n{rec.duration_sec:.1f}s clip. {tail}"
         examples.append(
             StudentExample(
                 example_id=f"{rec.sample_id}_v0",
@@ -395,10 +412,16 @@ def pack_student_dataset(cfg: dict[str, Any]) -> dict[str, Any]:
     excluded_siblings = 0
     eval_text_prompt_cursor = 0
 
+    minimal_visual_ratio = float(pcfg.get("minimal_visual_prompt_ratio", 0.70))
+
     def _emit_eval_record(rec: SampleRecord) -> None:
         nonlocal eval_text_prompt_cursor
         exs = _sample_to_student_examples(
-            rec, split="eval_frozen", data_root=root, packed_media=packed_media
+            rec,
+            split="eval_frozen",
+            data_root=root,
+            packed_media=packed_media,
+            minimal_visual_ratio=minimal_visual_ratio,
         )
         if not exs:
             return
@@ -432,7 +455,11 @@ def pack_student_dataset(cfg: dict[str, Any]) -> dict[str, Any]:
         else:
             train_s2.extend(
                 _sample_to_student_examples(
-                    r, split="train_stage2", data_root=root, packed_media=packed_media
+                    r,
+                    split="train_stage2",
+                    data_root=root,
+                    packed_media=packed_media,
+                    minimal_visual_ratio=minimal_visual_ratio,
                 )
             )
 
