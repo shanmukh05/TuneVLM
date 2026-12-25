@@ -12,9 +12,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import modal
@@ -89,6 +91,65 @@ class ModalCheckpointSyncer:
         )
 
 
+def _stage_sft_media_to_local_nvme(src_root: Path, dst_root: Path, train_jsonl_rel: str, max_frames: int = 24) -> Path:
+    """Copy ONLY the JSONL + exact Stage 2 images & sampled video frames onto fast local NVMe.
+
+    Eliminates remote HF FUSE latency (~15k small JPEG reads per epoch) in ~20s once at startup.
+    """
+    dst_root.mkdir(parents=True, exist_ok=True)
+    src_jsonl = src_root / train_jsonl_rel
+    dst_jsonl = dst_root / train_jsonl_rel
+    dst_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_jsonl, dst_jsonl)
+
+    # Collect every unique image & subsampled video frame actually read by the collator
+    def _sub_idx(n: int, k: int) -> list[int]:
+        if n <= k:
+            return list(range(n))
+        if k <= 1:
+            return [0]
+        return [round(i * (n - 1) / (k - 1)) for i in range(k)]
+
+    needed: set[str] = set()
+    with src_jsonl.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            for p in row.get("images") or []:
+                if p:
+                    needed.add(p)
+            vframes = [p for p in (row.get("video_frames") or []) if p]
+            if vframes:
+                for idx in _sub_idx(len(vframes), max_frames):
+                    needed.add(vframes[idx])
+
+    file_list = sorted(needed)
+    t0 = time.monotonic()
+    print(f"[hf-sft] Staging {len(file_list)} Stage 2 media files from {src_root} -> {dst_root} (32 threads)...", flush=True)
+
+    def _copy_one(rel: str) -> int:
+        s = src_root / rel
+        d = dst_root / rel
+        if d.is_file():
+            return d.stat().st_size
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(s, d)
+        return d.stat().st_size
+
+    total_bytes = 0
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        for sz in pool.map(_copy_one, file_list):
+            total_bytes += sz
+
+    dt = time.monotonic() - t0
+    print(
+        f"[hf-sft] Staged {len(file_list)} files ({total_bytes / (1024 * 1024):.1f} MB) to local NVMe in {dt:.1f}s!",
+        flush=True,
+    )
+    return dst_root
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run TuneVLM SFT on HF GPU with Modal Volume checkpoint sync")
     parser.add_argument("--stage", default="sft_stage2", help="Stage config name (default: sft_stage2)")
@@ -96,6 +157,10 @@ def main() -> None:
     parser.add_argument("--work-dir", default="/work", help="Local NVMe scratch dir (default: /work)")
     parser.add_argument("--modal-volume", default="tunelm-v2-data", help="Modal Volume name")
     parser.add_argument("--run-tag", default="v21", help="Suffix for W&B stage_name (default: v21)")
+    parser.add_argument("--batch-size", type=int, default=None, help="Override per_device_train_batch_size")
+    parser.add_argument("--grad-accum", type=int, default=None, help="Override gradient_accumulation_steps")
+    parser.add_argument("--num-workers", type=int, default=None, help="Override dataloader_num_workers")
+    parser.add_argument("--no-stage-local", action="store_true", help="Read media directly from --data-root")
     parser.add_argument("--smoke-steps", type=int, default=None, help="Optional smoke step limit")
     args = parser.parse_args()
 
@@ -131,6 +196,28 @@ def main() -> None:
         cfg["stage_name"] = f"{cfg['stage_name']}_{args.run_tag}"
 
     tcfg = cfg["training"]
+    if args.batch_size is not None:
+        tcfg["per_device_train_batch_size"] = args.batch_size
+    if args.grad_accum is not None:
+        tcfg["gradient_accumulation_steps"] = args.grad_accum
+    if args.num_workers is not None:
+        tcfg["dataloader_num_workers"] = args.num_workers
+    print(
+        f"[hf-sft] Training config: bs={tcfg['per_device_train_batch_size']} "
+        f"grad_accum={tcfg['gradient_accumulation_steps']} "
+        f"eff_bs={tcfg['per_device_train_batch_size'] * tcfg['gradient_accumulation_steps']} "
+        f"workers={tcfg['dataloader_num_workers']} epochs={tcfg['num_train_epochs']}",
+        flush=True,
+    )
+
+    if not args.no_stage_local:
+        local_data = _stage_sft_media_to_local_nvme(
+            src_root=data_root,
+            dst_root=work_dir / "local_data",
+            train_jsonl_rel=str(cfg["dataset_file"]),
+            max_frames=int(cfg.get("video", {}).get("max_frames", 24)),
+        )
+        cfg["paths"]["data_root"] = str(local_data)
     output_subdir = str(tcfg["output_subdir"])
     resume_rel = tcfg.get("resume_adapter_path")
 

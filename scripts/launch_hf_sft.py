@@ -75,8 +75,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Launch TuneVLM SFT on Hugging Face Jobs")
     parser.add_argument("--stage", default="sft_stage2", help="Train stage config (default: sft_stage2)")
     parser.add_argument("--flavor", default="h200", help="HF Jobs GPU flavor (default: h200)")
-    parser.add_argument("--timeout", default="4h", help="Max job duration (default: 4h)")
+    parser.add_argument("--timeout", default="6h", help="Max job duration (default: 6h)")
     parser.add_argument("--name", default="tunevlm-sft2-v21", help="HF Job name")
+    parser.add_argument("--batch-size", type=int, default=4, help="per_device_train_batch_size (default: 4 for H200)")
+    parser.add_argument("--grad-accum", type=int, default=4, help="gradient_accumulation_steps (default: 4 -> eff_bs=16)")
+    parser.add_argument("--num-workers", type=int, default=8, help="dataloader_num_workers (default: 8)")
     parser.add_argument(
         "--image",
         default="pytorch/pytorch:2.12.1-cuda12.6-cudnn9-devel",
@@ -118,6 +121,10 @@ def main() -> None:
             print(f"[launch-hf] Uploaded bundle -> modal://{args.modal_volume}/{remote_bundle}")
 
     smoke_flag = f" --smoke-steps {args.smoke_steps}" if args.smoke_steps is not None else ""
+    train_flags = (
+        f" --batch-size {args.batch_size} --grad-accum {args.grad_accum} "
+        f"--num-workers {args.num_workers}{smoke_flag}"
+    )
     bootstrap_cmd = (
         "set -euo pipefail && "
         "mkdir -p /work/app /work/hf_cache && "
@@ -130,7 +137,7 @@ def main() -> None:
         "tar -xzf /work/bundle.tar.gz -C /work/app && "
         "export PYTHONPATH=/work/app/src:${PYTHONPATH:-} && "
         f"python3 /work/app/scripts/hf_job_sft.py --stage {args.stage} --data-root /data "
-        f"--work-dir /work --modal-volume {args.modal_volume}{smoke_flag}"
+        f"--work-dir /work --modal-volume {args.modal_volume}{train_flags}"
     )
 
     secrets = {
