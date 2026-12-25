@@ -66,7 +66,18 @@ def _attach_local_sources(img: modal.Image) -> modal.Image:
 # Base CPU image (build steps only — verifier + package*.json copied for `npm ci`)
 _base_cpu_image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install("ffmpeg", "curl", "ca-certificates", "git", "libgl1", "libglib2.0-0")
+    .apt_install(
+        "ffmpeg",
+        "curl",
+        "ca-certificates",
+        "git",
+        "libgl1",
+        "libglib2.0-0",
+        "libpipewire-0.3-0",
+        "libasound2",
+        "libpulse0",
+        "libjack-jackd2-0",
+    )
     .run_commands(
         "curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs"
     )
@@ -678,6 +689,150 @@ def run_phase_b_stages(
 
     print(f"[modal-phase-b] ALL STAGES COMPLETE: {summaries}", flush=True)
     return summaries
+
+
+@app.function(
+    image=cpu_image,
+    cpu=4,
+    memory=8192,
+    timeout=300,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+)
+def smoke_test_cpu_render() -> dict:
+    """Verify Node Superdough WAV rendering works cleanly inside cpu_image."""
+    from tunevlm.strudel.renderer import render_strudel_wav
+
+    code = 'setcpm(120/4)\n$: s("bd sd hh*4").bank("RolandTR909").gain(0.7)\n$: note("c3 e3 g3 b3").s("gm_epiano1").gain(0.5)\n'
+    out_wav = Path("/tmp/smoke_cpu_render.wav")
+    res = render_strudel_wav(code, out_wav, Path("/strudel-cache"), seconds=4.0)
+    size = out_wav.stat().st_size if out_wav.is_file() else 0
+    out_wav.unlink(missing_ok=True)
+    strudel_vol.commit()
+    return {"valid": res.valid, "error": res.error, "wav_bytes": size, "rms_dbfs": res.rms_dbfs}
+
+
+@app.local_entrypoint()
+def verify_cpu_render() -> None:
+    """Smoke-test Node Superdough rendering on Modal cpu_image before running batch jobs."""
+    import json
+
+    res = smoke_test_cpu_render.remote()
+    print(json.dumps(res, indent=2))
+    if not res.get("valid"):
+        raise SystemExit(1)
+
+
+@app.function(
+    image=cpu_image,
+    cpu=16,
+    memory=32768,
+    timeout=3600 * 12,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+    secrets=SECRETS,
+)
+def run_rescore_and_enrich_stages(
+    stages: str = "2a,2b",
+    tier: str = "mvp",
+    data_root_subdir: str = "v21",
+    workers: int = 8,
+    skip_enrich: bool = False,
+) -> dict:
+    """Re-render & DSP-score already-saved R0/R1 scripts ($0 Call-1 spend), then run ONLY Call-2 visual enrich."""
+    import time
+
+    from tunevlm.data.common.config import load_stage_config, resolve_stage_id
+    from tunevlm.data.common.config import stage_dir as _stage_dir
+    from tunevlm.data.common.refinement import load_candidates, rescore_existing_stage_attempts
+    from tunevlm.data.common.runner import run_phase_b_generation
+
+    stage_ids = [resolve_stage_id(s) for s in stages.split(",") if s.strip()]
+    root = (
+        Path("/vol/tunelm-v2-data") / data_root_subdir
+        if data_root_subdir
+        else Path("/vol/tunelm-v2-data")
+    )
+
+    cfgs: dict[str, dict] = {}
+    out: dict[str, dict] = {"rescore": {}, "enrich": {}}
+
+    # 1. Zero-API-spend re-scoring of already-saved R0 + R1 Strudel scripts
+    for sid in stage_ids:
+        cfg = load_stage_config(sid, tier=tier, data_root=root, execution_mode="batch")
+        cfg["paths"]["strudel_asset_cache"] = "/strudel-cache"
+        cfgs[sid] = cfg
+        print(f"[modal-rescore] Re-rendering & DSP-scoring saved R0/R1 scripts for {sid}...", flush=True)
+        res = rescore_existing_stage_attempts(
+            cfg,
+            data_root=root,
+            asset_cache_dir=Path("/strudel-cache"),
+            max_workers=workers,
+            on_checkpoint=lambda: (data_vol.commit(), strudel_vol.commit()),
+        )
+        data_vol.commit()
+        strudel_vol.commit()
+        out["rescore"][sid] = res
+        print(f"[modal-rescore] {sid} DONE: {res}", flush=True)
+
+    if skip_enrich:
+        return out
+
+    # 2. Strictly Call-2 visual enrichment ONLY (only_round=99 -> NEVER calls Call-1!)
+    done_stages: set[str] = set()
+    for iteration in range(1, 1000):
+        for sid in stage_ids:
+            if sid in done_stages:
+                continue
+            cfg = cfgs[sid]
+            summary = run_phase_b_generation(
+                cfg,
+                wait_for_batches=False,
+                only_round=99,
+                enable_neural_scorers=False,
+            )
+            data_vol.commit()
+            out["enrich"][sid] = summary
+            print(f"[modal-enrich] iter={iteration} {sid}: {summary}", flush=True)
+
+            active = int(summary.get("active_batches") or 0)
+            if active == 0:
+                recs = load_candidates(_stage_dir(cfg))
+                need_enrich = sum(
+                    1
+                    for r in recs.values()
+                    if r.status in {"accepted", "accepted_floor"}
+                    and r.best_attempt is not None
+                    and bool(r.best_attempt.strudel_code)
+                    and not r.best_attempt.thinking
+                )
+                if need_enrich == 0:
+                    done_stages.add(sid)
+                    print(f"[modal-enrich] {sid} COMPLETED: {summary}", flush=True)
+        if len(done_stages) >= len(stage_ids):
+            break
+        time.sleep(60)
+
+    print(f"[modal-rescore-enrich] ALL COMPLETE: {out}", flush=True)
+    return out
+
+
+@app.local_entrypoint()
+def rescore_and_enrich(
+    stages: str = "2a,2b",
+    tier: str = "mvp",
+    data_root_subdir: str = "v21",
+    workers: int = 8,
+    skip_enrich: bool = False,
+) -> None:
+    """Spawn detached zero-Call-1 rescore + Call-2 visual enrich on Modal CPU."""
+    fc = run_rescore_and_enrich_stages.spawn(
+        stages, tier, data_root_subdir, workers, skip_enrich
+    )
+    print(
+        f"[modal] Spawned rescore_and_enrich for stages={stages} (subdir={data_root_subdir}) "
+        f"-> call_id={fc.object_id}"
+    )
 
 
 @app.local_entrypoint()

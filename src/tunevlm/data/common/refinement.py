@@ -498,3 +498,183 @@ def apply_enrichment_result(
         enforce_non_visual=enforce_non_visual,
     )
     return bool(best.thinking)
+
+
+def rescore_existing_stage_attempts(
+    cfg: dict[str, Any],
+    *,
+    data_root: Path,
+    asset_cache_dir: Path,
+    max_workers: int = 8,
+    limit: int | None = None,
+    on_checkpoint: Any | None = None,
+) -> dict[str, Any]:
+    """Re-render and DSP-score already-saved R0/R1 attempts in place ($0 Gemini API spend)."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from tunevlm.data.common.config import stage_dir
+
+    root = Path(data_root).resolve()
+    asset_cache = Path(asset_cache_dir).resolve()
+    sdir = stage_dir(cfg)
+    records = load_candidates(sdir)
+    if not records:
+        raise FileNotFoundError(f"No candidates.jsonl found in {sdir}")
+
+    ver_cfg = cfg["verification"]
+    audio_cfg = cfg["audio"]
+    floor = float(ver_cfg.get("composite_floor_threshold", 0.50))
+    keep_audit_limit = int(cfg["teacher"].get("keep_audit_wav_limit", 50))
+    render_timeout = float(ver_cfg.get("render_timeout_sec", 120.0))
+
+    audit_dir = sdir / "audit_renders"
+    existing_audits = len(list(audit_dir.glob("*.wav"))) if audit_dir.is_dir() else 0
+    audit_counter = [existing_audits]
+
+    pending_ids = [
+        sid
+        for sid, rec in sorted(records.items())
+        if rec.attempt_history
+        and not (
+            rec.status in {"accepted", "accepted_floor"}
+            and rec.best_attempt is not None
+            and rec.best_attempt.diff_metrics is not None
+        )
+    ]
+    if limit is not None:
+        pending_ids = pending_ids[:limit]
+
+    def _rescore_one(sample_id: str) -> str:
+        rec = records[sample_id]
+        ref_audio = (root / rec.audio_path) if rec.audio_path else None
+        has_ref = bool(ref_audio and ref_audio.is_file())
+        has_cuts = bool(rec.scene_cuts)
+
+        for att in rec.attempt_history:
+            code = (att.strudel_code or "").strip()
+            if not code:
+                att.compile_valid = False
+                att.diff_metrics = None
+                continue
+            scratch_wav = (
+                sdir / "_tmp_renders" / f"{rec.sample_id}_r{att.round_idx}_rescore.wav"
+            )
+            r_res = render_strudel_wav(
+                code,
+                scratch_wav,
+                asset_cache,
+                seconds=rec.duration_sec,
+                timeout_sec=render_timeout,
+            )
+            att.compile_valid = bool(r_res.valid)
+            att.verify_stage = (
+                r_res.verification.stage
+                if r_res.verification
+                else ("passed" if r_res.valid else "render")
+            )
+            att.verify_error = None if r_res.valid else r_res.error
+            att.cpm = r_res.cpm
+            if r_res.verification:
+                att.sounds = list(r_res.verification.sounds)
+                att.has_form_modifiers = bool(r_res.verification.has_form_modifiers)
+
+            if r_res.valid and r_res.wav_path and r_res.wav_path.is_file():
+                dm = compute_dsp_diff_metrics(
+                    ref_audio,
+                    r_res.wav_path,
+                    scene_cuts=rec.scene_cuts,
+                    render_stats=r_res.to_dict(),
+                )
+                att.diff_metrics = score_and_gate_metrics(
+                    dm,
+                    ver_cfg,
+                    audio_cfg,
+                    has_reference_audio=has_ref,
+                    has_scene_cuts=has_cuts,
+                )
+                keep_audit = False
+                with _AUDIT_LOCK:
+                    if audit_counter[0] < keep_audit_limit:
+                        audit_counter[0] += 1
+                        keep_audit = True
+                if keep_audit:
+                    audit_dir.mkdir(parents=True, exist_ok=True)
+                    dst = audit_dir / f"{rec.sample_id}_r{att.round_idx}.wav"
+                    shutil.move(str(r_res.wav_path), str(dst))
+                    att.rendered_wav_path = str(dst.relative_to(root))
+                else:
+                    r_res.wav_path.unlink(missing_ok=True)
+                    att.rendered_wav_path = None
+            else:
+                scratch_wav.unlink(missing_ok=True)
+                att.diff_metrics = None
+                att.rendered_wav_path = None
+
+            att.guardrails = evaluate_guardrails(
+                att.thinking,
+                complementary_text=att.complementary_text,
+                enforce_non_visual=rec.modality in {"image", "video"},
+            )
+            att.diagnostic_feedback = format_refinement_diagnostics(
+                verify_error=att.verify_error,
+                metrics=att.diff_metrics,
+                guardrails=att.guardrails,
+            )
+
+        valid_atts = [a for a in rec.attempt_history if a.compile_valid and a.guardrails.passed]
+        if valid_atts:
+            best = max(
+                valid_atts,
+                key=lambda a: a.diff_metrics.composite_score if a.diff_metrics else 0.0,
+            )
+            rec.best_round_idx = best.round_idx
+            rec.best_composite_score = (
+                best.diff_metrics.composite_score if best.diff_metrics else 0.0
+            )
+            passed_any = any(
+                a.diff_metrics is None or a.diff_metrics.passed_gates for a in valid_atts
+            )
+            if passed_any:
+                rec.status = "accepted"
+            elif rec.best_composite_score >= floor:
+                rec.status = "accepted_floor"
+            else:
+                rec.status = "rejected"
+        else:
+            rec.best_round_idx = None
+            rec.best_composite_score = 0.0
+            rec.status = "rejected"
+        rec.updated_at = utc_now_iso()
+        return sample_id
+
+    done = 0
+    with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+        futs = [pool.submit(_rescore_one, sid) for sid in pending_ids]
+        for fut in as_completed(futs):
+            fut.result()
+            done += 1
+            if done % 50 == 0 or done == len(pending_ids):
+                save_candidates(sdir, records)
+                if on_checkpoint is not None:
+                    on_checkpoint()
+                counts: dict[str, int] = {}
+                for r in records.values():
+                    counts[r.status] = counts.get(r.status, 0) + 1
+                print(
+                    f"[rescore] {cfg['stage_id']}: {done}/{len(pending_ids)} | status={counts}",
+                    flush=True,
+                )
+
+    counts = {}
+    scores: list[float] = []
+    for r in records.values():
+        counts[r.status] = counts.get(r.status, 0) + 1
+        if r.best_composite_score > 0:
+            scores.append(r.best_composite_score)
+    return {
+        "stage_id": cfg["stage_id"],
+        "rescored": done,
+        "total_samples": len(records),
+        "status_counts": counts,
+        "mean_composite": round(sum(scores) / len(scores), 4) if scores else 0.0,
+    }
