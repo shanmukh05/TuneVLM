@@ -516,7 +516,7 @@ def rescore_existing_stage_attempts(
 
     root = Path(data_root).resolve()
     asset_cache = Path(asset_cache_dir).resolve()
-    sdir = stage_dir(cfg)
+    sdir = stage_dir(cfg).resolve()
     records = load_candidates(sdir)
     if not records:
         raise FileNotFoundError(f"No candidates.jsonl found in {sdir}")
@@ -599,7 +599,7 @@ def rescore_existing_stage_attempts(
                         keep_audit = True
                 if keep_audit:
                     audit_dir.mkdir(parents=True, exist_ok=True)
-                    dst = audit_dir / f"{rec.sample_id}_r{att.round_idx}.wav"
+                    dst = (audit_dir / f"{rec.sample_id}_r{att.round_idx}.wav").resolve()
                     shutil.move(str(r_res.wav_path), str(dst))
                     att.rendered_wav_path = str(dst.relative_to(root))
                 else:
@@ -620,6 +620,16 @@ def rescore_existing_stage_attempts(
                 metrics=att.diff_metrics,
                 guardrails=att.guardrails,
             )
+            # Fast path: if Round 0 already passes every gate cleanly with strong composite, skip re-rendering R1
+            if (
+                att.round_idx == 0
+                and att.compile_valid
+                and att.guardrails.passed
+                and att.diff_metrics is not None
+                and att.diff_metrics.passed_gates
+                and att.diff_metrics.composite_score >= 0.70
+            ):
+                break
 
         valid_atts = [a for a in rec.attempt_history if a.compile_valid and a.guardrails.passed]
         if valid_atts:
@@ -648,12 +658,18 @@ def rescore_existing_stage_attempts(
         return sample_id
 
     done = 0
+    errors = 0
     with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
-        futs = [pool.submit(_rescore_one, sid) for sid in pending_ids]
+        futs = {pool.submit(_rescore_one, sid): sid for sid in pending_ids}
         for fut in as_completed(futs):
-            fut.result()
+            sid = futs[fut]
+            try:
+                fut.result()
+            except Exception as exc:
+                errors += 1
+                print(f"[rescore] WARN {cfg['stage_id']} {sid} failed: {exc}", flush=True)
             done += 1
-            if done % 50 == 0 or done == len(pending_ids):
+            if done % 25 == 0 or done == len(pending_ids):
                 save_candidates(sdir, records)
                 if on_checkpoint is not None:
                     on_checkpoint()
@@ -661,7 +677,8 @@ def rescore_existing_stage_attempts(
                 for r in records.values():
                     counts[r.status] = counts.get(r.status, 0) + 1
                 print(
-                    f"[rescore] {cfg['stage_id']}: {done}/{len(pending_ids)} | status={counts}",
+                    f"[rescore] {cfg['stage_id']}: {done}/{len(pending_ids)} "
+                    f"(errs={errors}) | status={counts}",
                     flush=True,
                 )
 
