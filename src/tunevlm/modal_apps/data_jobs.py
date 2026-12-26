@@ -1072,6 +1072,92 @@ def pack_stage2_media_tar() -> None:
     print(json.dumps(build_stage2_media_tar_remote.remote(), indent=2))
 
 
+@app.function(
+    image=cpu_image,
+    cpu=8,
+    memory=16384,
+    timeout=1800,
+    volumes=VOLUMES,
+    env=COMMON_ENV,
+)
+def build_stage3_rl_media_tar_remote(max_keyframes: int = 8) -> dict:
+    """Pack rl_pool_stage3.jsonl + all RL images & sampled video keyframes into a single fast .tar on Modal Volume."""
+    import io
+    import json
+    import shutil
+    import tarfile
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    root = Path("/vol/tunelm-v2-data")
+    rl_jsonl = root / "packed" / "rl_pool_stage3.jsonl"
+    out_tar = root / "_code_bundles" / "stage3_rl_media.tar"
+    out_tar.parent.mkdir(parents=True, exist_ok=True)
+
+    def _sub_idx(n: int, k: int) -> list[int]:
+        if n <= k:
+            return list(range(n))
+        if k <= 1:
+            return [0]
+        return [round(i * (n - 1) / (k - 1)) for i in range(k)]
+
+    needed: set[str] = set()
+    with rl_jsonl.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            for p in row.get("images") or []:
+                if p:
+                    needed.add(p)
+            vframes = [p for p in (row.get("video_frames") or []) if p]
+            if vframes:
+                # Include both prompt keyframes (8) and reward keyframes (6)
+                for k in (max_keyframes, 6):
+                    for idx in _sub_idx(len(vframes), k):
+                        needed.add(vframes[idx])
+
+    t0 = time.monotonic()
+    file_list = sorted(needed)
+    tmp_tar = Path("/tmp/stage3_rl_media.tar")
+    print(f"[tar-stage3-rl] Reading {len(file_list)} RL media files in parallel (32 threads)...", flush=True)
+
+    def _read_one(rel: str) -> tuple[str, bytes]:
+        disk_rel = "stages/" + rel[len("samples/"):] if rel.startswith("samples/") else rel
+        return rel, (root / disk_rel).read_bytes()
+
+    added = 0
+    with tarfile.open(tmp_tar, "w") as tf:
+        tf.add(rl_jsonl, arcname="packed/rl_pool_stage3.jsonl")
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            for rel, data in pool.map(_read_one, file_list):
+                ti = tarfile.TarInfo(name=rel)
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+                added += 1
+
+    size_mb = tmp_tar.stat().st_size / (1024 * 1024)
+    shutil.copy2(tmp_tar, out_tar)
+    tmp_tar.unlink(missing_ok=True)
+    data_vol.commit()
+    res = {
+        "tar_path": str(out_tar),
+        "files": added + 1,
+        "size_mb": round(size_mb, 1),
+        "elapsed_sec": round(time.monotonic() - t0, 1),
+    }
+    print("[tar-stage3-rl] DONE:", res, flush=True)
+    return res
+
+
+@app.local_entrypoint()
+def pack_stage3_rl_media_tar() -> None:
+    """Create a single fast-download .tar of Stage 3 RL media on Modal Volume."""
+    import json
+
+    print(json.dumps(build_stage3_rl_media_tar_remote.remote(), indent=2))
+
+
 @app.local_entrypoint()
 def generate_parallel(
     stages: str = "2a,2b",

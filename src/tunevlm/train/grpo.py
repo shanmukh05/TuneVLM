@@ -294,8 +294,12 @@ def _setup_grpo_vllm(
 
     n_gpus = _count_physical_gpus()
     if n_gpus < 2:
-        print(f"[grpo] Only {n_gpus} GPU visible; switching vllm_mode from 'server' -> 'colocate'.", flush=True)
-        return True, "colocate", vllm_host, vllm_port, None, "auto"
+        print(
+            f"[grpo] Single GPU detected ({n_gpus} GPU); using vllm_mode='colocate' "
+            f"(gpu_memory_utilization={gcfg.get('vllm_colocate_gpu_memory_utilization', 0.42)}).",
+            flush=True,
+        )
+        return True, "colocate", vllm_host, vllm_port, None, {"": "cuda:0"}
 
     proc = _start_local_vllm_server(
         model_path=str(merged_model_path),
@@ -396,8 +400,9 @@ def _build_grpo_config(
         # Token-level IS avoids exp(-2800 * 0.017) ~ 1e-13 gradient collapse on long Strudel sequences
         if "vllm_importance_sampling_mode" in sig:
             grpo_kwargs["vllm_importance_sampling_mode"] = "token_truncate"
+        # Keep mask_truncated_completions=False so runaway 8,192-token repetition loops receive their 0.0 reward penalty!
         if "mask_truncated_completions" in sig:
-            grpo_kwargs["mask_truncated_completions"] = True
+            grpo_kwargs["mask_truncated_completions"] = bool(gcfg.get("mask_truncated_completions", False))
         if vllm_mode == "server":
             if "vllm_server_base_url" in sig:
                 grpo_kwargs["vllm_server_base_url"] = f"http://{vllm_host}:{vllm_port}"
@@ -405,8 +410,15 @@ def _build_grpo_config(
                 grpo_kwargs["vllm_server_host"] = vllm_host
             if "vllm_server_port" in sig:
                 grpo_kwargs["vllm_server_port"] = vllm_port
-        elif "vllm_gpu_memory_utilization" in sig:
-            grpo_kwargs["vllm_gpu_memory_utilization"] = 0.35
+        else:
+            if "vllm_gpu_memory_utilization" in sig:
+                grpo_kwargs["vllm_gpu_memory_utilization"] = float(
+                    gcfg.get("vllm_colocate_gpu_memory_utilization", 0.42)
+                )
+            if "vllm_enable_sleep_mode" in sig:
+                grpo_kwargs["vllm_enable_sleep_mode"] = bool(gcfg.get("vllm_enable_sleep_mode", True))
+            if "vllm_max_model_length" in sig:
+                grpo_kwargs["vllm_max_model_length"] = int(gcfg.get("vllm_max_model_len", 12288))
 
     dropped = [k for k in list(grpo_kwargs) if k not in sig]
     if dropped:
@@ -623,15 +635,46 @@ def run_grpo_stage(
 
         vol_cb = build_volume_commit_callback(on_checkpoint_save)
         callbacks = [vol_cb] if vol_cb is not None else []
-        trainer = GRPOTrainer(
-            model=model,
-            processing_class=processor,
-            reward_funcs=[reward_fn],
-            args=grpo_args,
-            train_dataset=train_ds,
-            peft_config=peft_cfg,
-            callbacks=callbacks,
-        )
+
+        # In single-GPU `colocate` mode, ensure vLLM allows multi-image video keyframes (default is 1 image!)
+        _orig_vllm_llm_init = None
+        if want_vllm and vllm_mode == "colocate":
+            try:
+                import vllm
+
+                max_imgs = max(1, int(gcfg.get("video_prompt_keyframes", 8)))
+                _orig_vllm_llm_init = vllm.LLM.__init__
+
+                def _patched_vllm_llm_init(self_llm: Any, *a: Any, **kw: Any) -> None:
+                    kw.setdefault("limit_mm_per_prompt", {"image": max_imgs})
+                    kw.setdefault("trust_remote_code", True)
+                    kw.setdefault("max_model_len", int(gcfg.get("vllm_max_model_len", 12288)))
+                    _orig_vllm_llm_init(self_llm, *a, **kw)
+
+                vllm.LLM.__init__ = _patched_vllm_llm_init  # type: ignore[method-assign]
+                print(
+                    f"[grpo-vllm] Patched colocate vllm.LLM defaults: limit_mm_per_prompt={{'image': {max_imgs}}}, "
+                    f"max_model_len={gcfg.get('vllm_max_model_len', 12288)}",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"[grpo-vllm] Warning: could not patch colocate vllm.LLM defaults: {exc}", flush=True)
+
+        try:
+            trainer = GRPOTrainer(
+                model=model,
+                processing_class=processor,
+                reward_funcs=[reward_fn],
+                args=grpo_args,
+                train_dataset=train_ds,
+                peft_config=peft_cfg,
+                callbacks=callbacks,
+            )
+        finally:
+            if _orig_vllm_llm_init is not None:
+                import vllm
+
+                vllm.LLM.__init__ = _orig_vllm_llm_init  # type: ignore[method-assign]
         _patch_vllm_gemma4_weight_sync(trainer, merged_model_path)
         existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
         resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None

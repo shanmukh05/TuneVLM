@@ -906,7 +906,7 @@ class NeuralAudioScorer:
 
         from tunevlm.data.common.media_utils import decode_audio_ffmpeg
 
-        if self.enable_clap:
+        if self.enable_clap and (ref_audio_path is not None or prompt_text):
             try:
                 self._load_clap()
                 files = [str(rendered_wav_path)] + ([str(ref_audio_path)] if ref_audio_path else [])

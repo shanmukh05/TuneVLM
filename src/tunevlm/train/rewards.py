@@ -16,37 +16,157 @@ from tunevlm.data.common.schemas import AudioDiffMetrics, SceneCut
 from tunevlm.strudel.renderer import render_strudel_wav
 from tunevlm.train.formatting import parse_gemma4_output, resolve_media_path
 
-# Patterns identifying minimal/generic visual prompts with no substantive musical text cues for CLAP
-_MINIMAL_VISUAL_STRIP_RE = re.compile(
-    r"(?:<image>|<video>|score this (?:image|scene|video|clip)|"
-    r"compose (?:a )?(?:music|soundtrack|score|track) (?:for|to) this (?:image|scene|video|clip)|"
-    r"as a \d+(?:\.\d+)?s strudel(?: js)? track|in strudel(?: js)?|"
-    r"with scene cuts at \[[^\]]*\]|\d+(?:\.\d+)?s clip,?\s*scene cuts at \[[^\]]*\]|"
-    r"match the visual mood|generate strudel(?: code| music)?)",
-    re.IGNORECASE,
+# Generic boilerplate tokens found in unguided visual prompts (carry zero genre/mood/instrument cue for CLAP)
+_MINIMAL_VISUAL_STOPWORDS = frozenset(
+    {
+        "image",
+        "video",
+        "photo",
+        "photograph",
+        "picture",
+        "scene",
+        "clip",
+        "shot",
+        "visual",
+        "silent",
+        "continuous",
+        "score",
+        "compose",
+        "create",
+        "write",
+        "turn",
+        "generate",
+        "match",
+        "matching",
+        "fitting",
+        "inspired",
+        "evolving",
+        "naturally",
+        "original",
+        "multi",
+        "layered",
+        "full",
+        "instrumental",
+        "music",
+        "musical",
+        "piece",
+        "track",
+        "soundtrack",
+        "arrangement",
+        "composition",
+        "script",
+        "code",
+        "strudel",
+        "mood",
+        "atmosphere",
+        "texture",
+        "lighting",
+        "motion",
+        "flow",
+        "pacing",
+        "changes",
+        "cuts",
+        "cut",
+        "aligned",
+        "second",
+        "seconds",
+        "sec",
+        "this",
+        "that",
+        "the",
+        "and",
+        "for",
+        "with",
+        "into",
+        "from",
+        "start",
+        "end",
+        "cohesive",
+        "rhythmic",
+        "groove",
+        "expressive",
+        "instrumentation",
+        "evocative",
+        "pattern",
+        "clear",
+        "harmonic",
+        "movement",
+        "dynamics",
+        "hitting",
+        "transitions",
+        "around",
+        "natural",
+        "dynamic",
+        "rich",
+        "vivid",
+        "express",
+        "capture",
+        "capturing",
+        "energy",
+        "tone",
+        "feel",
+        "feeling",
+        "vibe",
+    }
 )
+_CUTS_BRACKET_RE = re.compile(r"\[[^\]]*\]")
+_DURATION_TOKEN_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:s|sec|second|seconds)\b", re.IGNORECASE)
 
 
 def is_minimal_visual_prompt(prompt_text: str | None) -> bool:
-    """Return True when a visual prompt is generic boilerplate (so CLAP text-audio shouldn't inject noise)."""
+    """Return True when a visual prompt is generic boilerplate (so CLAP text-audio doesn't inject noise)."""
     if not prompt_text:
         return True
-    cleaned = _MINIMAL_VISUAL_STRIP_RE.sub(" ", prompt_text)
-    remaining_words = re.findall(r"[A-Za-z]{3,}", cleaned)
-    return len(remaining_words) < 3
+    cleaned = re.sub(r"<(?:image|video)>", " ", prompt_text, flags=re.IGNORECASE)
+    cleaned = _CUTS_BRACKET_RE.sub(" ", cleaned)
+    cleaned = _DURATION_TOKEN_RE.sub(" ", cleaned)
+    tokens = [w.lower() for w in re.findall(r"[A-Za-z]{3,}", cleaned)]
+    substantive = [w for w in tokens if w not in _MINIMAL_VISUAL_STOPWORDS]
+    return len(substantive) < 2
 
 
 def _clamp01(x: float) -> float:
     return max(0.0, min(1.0, float(x)))
 
 
-def _overlong_penalty(text: str, *, soft_chars: int = 9000, hard_chars: int = 14000) -> float:
+def _overlong_penalty(text: str, *, soft_chars: int = 7500, hard_chars: int = 12000) -> float:
     n = len(text or "")
     if n <= soft_chars:
         return 0.0
     if n >= hard_chars:
-        return 0.25
-    return 0.25 * (n - soft_chars) / max(1, hard_chars - soft_chars)
+        return 0.30
+    return 0.30 * (n - soft_chars) / max(1, hard_chars - soft_chars)
+
+
+def _repetition_loop_penalty(code: str) -> float:
+    """Penalize degenerate bar-by-bar repetition loops (both 1-line runs >=10 and multi-bar cycles)."""
+    lines = [l.strip() for l in (code or "").splitlines() if l.strip() and not l.strip().startswith("//")]
+    n = len(lines)
+    if n < 40:
+        return 0.0
+    max_run = 1
+    cur = 1
+    for i in range(1, n):
+        if lines[i] == lines[i - 1]:
+            cur += 1
+            if cur > max_run:
+                max_run = cur
+        else:
+            cur = 1
+    dup_ratio = 1.0 - (len(set(lines)) / n)
+    # Also detect 2-to-4-bar periodic cycles repeated many times (e.g. A, B, C, A, B, C, ...)
+    from collections import Counter
+
+    line_counts = Counter(lines)
+    top3_share = sum(c for _, c in line_counts.most_common(3)) / n
+    pen = 0.0
+    if max_run >= 10:
+        pen += min(0.25, 0.03 * (max_run - 9))
+    if dup_ratio > 0.55:
+        pen += min(0.25, (dup_ratio - 0.55) * 0.9)
+    if n >= 70 and top3_share > 0.55:
+        pen += min(0.25, (top3_share - 0.55) * 0.9)
+    return min(0.35, pen)
 
 
 def _structural_form_score(code: str, *, has_form_modifiers: bool, sound_count: int) -> float:
@@ -100,13 +220,15 @@ class MultimodalRewardScorer:
         from tunevlm.data.common.gpu_models import EmbeddingGemma2Encoder, NeuralAudioScorer
 
         active_cuda = f"cuda:{torch.cuda.current_device()}" if torch.cuda.is_available() else "cpu"
-        target_dev = "cpu" if self.offload_to_cpu else active_cuda
+        # Keep lightweight CLAP (~0.7 GB) & Audiobox (~1.2 GB) on active GPU when available (10x faster than CPU!);
+        # only EmbeddingGemma-2 (~3.5 GB) uses CPU offload swapping.
         self._audio_scorer = NeuralAudioScorer(
             enable_clap=True,
             enable_mert=False,
             enable_audiobox=True,
-            device=target_dev,
+            device=active_cuda,
         )
+        target_dev = "cpu" if self.offload_to_cpu else active_cuda
         try:
             self._audio_scorer._load_clap()
             self._audio_scorer._load_audiobox()
@@ -332,13 +454,16 @@ class StrudelGRPORewardFunction:
             sound_count=len(ver.sounds) if ver else 0,
         )
         prompt_text = str(meta.get("prompt_text") or "")
+        cuts_raw = [c for c in (meta.get("scene_cuts") or []) if isinstance(c, dict) and "cut_sec" in c]
         return {
             "idx": idx,
             "early_reward": None,
             "wav_path": wav_path,
             "thinking": thinking,
+            "strudel_code": code,
             "completion_text": completion_text,
-            "cut_score": self._compute_cut_score(wav_path, meta.get("scene_cuts") or []),
+            "has_scene_cuts": bool(cuts_raw),
+            "cut_score": self._compute_cut_score(wav_path, cuts_raw),
             "form_score": form_score,
             "rl_modality": rl_mod,
             "prompt_text": prompt_text,
@@ -350,6 +475,8 @@ class StrudelGRPORewardFunction:
         weights = dict(self.rcfg["weights"].get(item["rl_modality"], self.rcfg["weights"]["text"]))
         if item["skip_clap"] and "clap_text" in weights:
             weights = _redistribute_weights(weights, drop_key="clap_text")
+        if not item.get("has_scene_cuts") and "cut_sync" in weights:
+            weights = _redistribute_weights(weights, drop_key="cut_sync")
         if not self.neural.enable_neural:
             return weights
         missing_checks = (
@@ -387,10 +514,11 @@ class StrudelGRPORewardFunction:
             reward *= 0.85
         penalty = _overlong_penalty(
             item["completion_text"],
-            soft_chars=int(self.rcfg.get("overlong_soft_chars", 9000)),
-            hard_chars=int(self.rcfg.get("overlong_hard_chars", 14000)),
+            soft_chars=int(self.rcfg.get("overlong_soft_chars", 7500)),
+            hard_chars=int(self.rcfg.get("overlong_hard_chars", 12000)),
         )
-        return round(_clamp01(reward - penalty), 4)
+        rep_penalty = _repetition_loop_penalty(item.get("strudel_code") or "")
+        return round(_clamp01(reward - penalty - rep_penalty), 4)
 
     @staticmethod
     def _extract_completion_text(comp: Any) -> str:
@@ -450,13 +578,19 @@ class StrudelGRPORewardFunction:
         ces = [float(ns["audiobox_ce"]) for ns in neural_list if ns.get("audiobox_ce") is not None]
         pqs = [float(ns["audiobox_pq"]) for ns in neural_list if ns.get("audiobox_pq") is not None]
         viss = [float(ns["visual_audio_sim"]) for ns in neural_list if ns.get("visual_audio_sim") is not None]
-        cuts = [float(it["cut_score"]) for it in valid_items if it.get("rl_modality") == "video"]
+        cuts = [
+            float(it["cut_score"])
+            for it in valid_items
+            if it.get("rl_modality") == "video" and it.get("has_scene_cuts")
+        ]
         forms = [float(it["form_score"]) for it in valid_items]
+        rep_pens = [_repetition_loop_penalty(it.get("strudel_code") or "") for it in valid_items]
 
         metrics: dict[str, float] = {
             "reward_components/render_rate": round(render_ok / n, 4),
             "reward_components/healthy_rate": round(healthy_n / n, 4),
             "reward_components/reward_mean": round(float(statistics.mean(rewards)), 4),
+            "reward_components/rep_penalty_mean": round(float(statistics.mean(rep_pens)), 4) if rep_pens else 0.0,
         }
         for k, vals in (
             ("reward_components/clap_text_sim", claps),

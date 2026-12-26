@@ -5,8 +5,8 @@ eval_file: "packed/eval_frozen.jsonl"
 
 grpo:
   # Always start GRPO from the merged Stage 2 SFT checkpoint and attach a fresh RL LoRA adapter
-  merged_sft_model_subdir: "tunevlm_gemma4_12b_stage2_multimodal/merged_model"
-  output_subdir: "tunevlm_gemma4_12b_stage3_grpo"
+  merged_sft_model_subdir: "tunevlm_gemma4_12b_stage2_v21_r2/merged_model"
+  output_subdir: "tunevlm_gemma4_12b_stage3_grpo_v21"
   hub_repo_id: "tensorfiend/tunevlm-gemma4-12b"
   max_steps: 200
   per_device_train_batch_size: 1
@@ -26,14 +26,17 @@ grpo:
   bf16: true
   logging_steps: 5
   save_steps: 25
-  save_total_limit: 4
+  save_total_limit: 8
   seed: 2026
   merge_on_complete: true
-  use_vllm: true                       # 8-10x faster GRPO rollouts via TRL vLLM server
-  vllm_mode: "server"                  # Dedicated GPU 0 for vLLM rollouts, GPU 1 for GRPO trainer (Modal H100:2)
+  mask_truncated_completions: false    # Penalize runaway 8,192-token repetition loops instead of masking their gradient
+  use_vllm: true                       # 8-10x faster GRPO rollouts via TRL vLLM
+  vllm_mode: "server"                  # Uses server on 2+ GPUs; auto-switches to colocate + sleep_mode on 1x H200 (141 GB)
   vllm_server_host: "127.0.0.1"
   vllm_server_port: 8000
   vllm_gpu_memory_utilization: 0.85
+  vllm_colocate_gpu_memory_utilization: 0.42
+  vllm_enable_sleep_mode: true
   vllm_max_model_len: 12288
 
 reward:
@@ -46,8 +49,8 @@ reward:
   use_neural_scorers: true             # LAION-CLAP + EmbeddingGemma-2 (mode="all") + Audiobox Aesthetics
   offload_reward_models_to_cpu: true   # Keep reward encoders off GPU between steps to preserve H100 VRAM
   video_reward_keyframes: 6            # Uniform keyframes scored via EmbeddingGemma-2 against rendered WAV
-  overlong_soft_chars: 9000
-  overlong_hard_chars: 14000
+  overlong_soft_chars: 7500
+  overlong_hard_chars: 12000
   weights:
     text:
       clap_text: 0.50
