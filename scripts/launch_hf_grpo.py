@@ -117,12 +117,15 @@ def main() -> None:
     if args.smoke_steps is not None:
         extra_flags += f" --smoke-steps {args.smoke_steps}"
 
-    # PipeWire/ALSA libs needed by node-web-audio-api (Superdough) on Ubuntu/Debian containers
+    # PipeWire/ALSA libs needed by node-web-audio-api (Superdough) on Ubuntu 22.04 or 24.04 (t64 transition)
     bootstrap_cmd = (
         "set -euo pipefail && "
         "mkdir -p /work/app /work/hf_cache /work/local_data && "
-        "apt-get update -qq && apt-get install -y -qq ffmpeg libsndfile1 curl git ca-certificates "
-        "libgl1 libglib2.0-0 libpipewire-0.3-0 libasound2 libpulse0 libjack-jackd2-0 && "
+        "export DEBIAN_FRONTEND=noninteractive && "
+        "apt-get update -qq && apt-get install -y -qq --no-install-recommends "
+        "ffmpeg libsndfile1 curl git ca-certificates libgl1 libglib2.0-0 libpulse0 libjack-jackd2-0 && "
+        "(apt-get install -y -qq --no-install-recommends libpipewire-0.3-0t64 libasound2t64 || "
+        "apt-get install -y -qq --no-install-recommends libpipewire-0.3-0 libasound2) && "
         "curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null && "
         "apt-get install -y -qq nodejs && node -v && "
         "pip install -q --break-system-packages uv && "
@@ -136,6 +139,7 @@ def main() -> None:
         f"modal volume get --force {args.modal_volume} {remote_bundle} /work/bundle.tar.gz && "
         "tar -xzf /work/bundle.tar.gz -C /work/app && "
         "cd /work/app && npm ci --omit=dev && "
+        "node -e 'import(\"node-web-audio-api\").then(m => { new m.OfflineAudioContext(2, 44100, 44100); console.log(\"node-web-audio-api OK\"); })' && "
         f"modal volume get --force {args.modal_volume} _code_bundles/stage3_rl_media.tar /work/rl_media.tar && "
         "tar -xf /work/rl_media.tar -C /work/local_data && rm -f /work/rl_media.tar && "
         "export PYTHONPATH=/work/app/src:${PYTHONPATH:-} && "

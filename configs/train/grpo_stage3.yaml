@@ -20,7 +20,8 @@ grpo:
   lr_scheduler_type: "cosine"
   warmup_ratio: 0.05
   beta: 0.02                           # Balanced KL anchor: strong reward gains without MusicPrefs FAD/MAD drift
-  loss_type: "dr_grpo"                 # Removes GRPO length bias so long repetition loops get full negative-advantage penalty
+  loss_type: "dapo"                    # Token-level mean loss: eliminates GRPO length bias against long loops with O(1) scale
+  max_grad_norm: 1.0
   temperature: 1.0
   top_p: 0.95
   top_k: 64

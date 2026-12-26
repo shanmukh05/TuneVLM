@@ -370,6 +370,7 @@ def _build_grpo_config(
         "max_completion_length": int(gcfg.get("max_completion_length", 3072)),
         "learning_rate": float(gcfg.get("learning_rate", 5.0e-6)),
         "lr_scheduler_type": str(gcfg.get("lr_scheduler_type", "cosine")),
+        "max_grad_norm": float(gcfg.get("max_grad_norm", 1.0)),
         "beta": float(gcfg.get("beta", 0.04)),
         "temperature": float(gcfg.get("temperature", 1.0)),
         "top_p": float(gcfg.get("top_p", 0.95)),
