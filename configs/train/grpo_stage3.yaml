@@ -11,15 +11,16 @@ grpo:
   max_steps: 200
   per_device_train_batch_size: 1
   gradient_accumulation_steps: 6       # Equals num_generations=6 (1 prompt x 6 rollouts/step -> pure single-modality batches)
-  num_generations: 6                   # Group size G=6 (fits cleanly on 80GB H100 with multimodal context)
+  num_generations: 6                   # Group size G=6 (fits cleanly on 141GB H200 with 16-keyframe video context)
   num_iterations: 2                    # 2 GRPO updates per rollout batch (2x learning per audio render)
-  video_prompt_keyframes: 8            # Evenly-spaced keyframes passed as multi-image blocks for TRL 1.20 vLLM server
-  max_prompt_length: 2560
+  video_prompt_keyframes: 16           # 16 evenly-spaced keyframes (~1.5s spacing) for rich video pacing & cut awareness
+  max_prompt_length: 4608              # Full headroom for 16 keyframes (~4,096 vision tokens) + prompt text
   max_completion_length: 8192          # Generous budget so Strudel scripts never truncate mid-rollout
   learning_rate: 2.5e-5                # LoRA GRPO LR (5e-6 gave KL=0.0009 / flat reward)
   lr_scheduler_type: "cosine"
   warmup_ratio: 0.05
-  beta: 0.01                           # Lighter KL anchor so policy moves cleanly into KL ~0.01-0.04
+  beta: 0.02                           # Balanced KL anchor: strong reward gains without MusicPrefs FAD/MAD drift
+  loss_type: "dr_grpo"                 # Removes GRPO length bias so long repetition loops get full negative-advantage penalty
   temperature: 1.0
   top_p: 0.95
   top_k: 64
@@ -37,7 +38,7 @@ grpo:
   vllm_gpu_memory_utilization: 0.85
   vllm_colocate_gpu_memory_utilization: 0.42
   vllm_enable_sleep_mode: true
-  vllm_max_model_len: 12288
+  vllm_max_model_len: 13312            # 4,608 prompt + 8,192 completion headroom for 16-keyframe videos
 
 reward:
   render_workers: 6                    # Parallel Node Superdough WAV workers

@@ -1080,7 +1080,7 @@ def pack_stage2_media_tar() -> None:
     volumes=VOLUMES,
     env=COMMON_ENV,
 )
-def build_stage3_rl_media_tar_remote(max_keyframes: int = 8) -> dict:
+def build_stage3_rl_media_tar_remote(max_keyframes: int = 16) -> dict:
     """Pack rl_pool_stage3.jsonl + all RL images & sampled video keyframes into a single fast .tar on Modal Volume."""
     import io
     import json

@@ -383,6 +383,8 @@ def _build_grpo_config(
         "seed": int(gcfg.get("seed", 2026)),
     }
     sig = inspect.signature(GRPOConfig.__init__).parameters
+    if "loss_type" in sig and gcfg.get("loss_type"):
+        grpo_kwargs["loss_type"] = str(gcfg["loss_type"])
     warmup_val = float(gcfg.get("warmup_ratio", 0.05))
     grpo_kwargs["warmup_ratio" if "warmup_ratio" in sig else "warmup_steps"] = warmup_val
     if "gradient_checkpointing" in sig:
