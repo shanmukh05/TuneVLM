@@ -85,11 +85,12 @@ def _prepare_single_grpo_row(
     video_prompt_keyframes: int,
     video_reward_keyframes: int,
     hf_dataset_repo: str | None,
+    use_native_video: bool = True,
 ) -> dict[str, Any]:
     """Build one TRL GRPOTrainer row carrying Gemma 4 multimodal `prompt` messages + reward metadata."""
     pstyle = str(r.get("prompt_style") or "rl_text")
     rl_mod = pstyle.replace("rl_", "", 1) if pstyle.startswith("rl_") else "text"
-    if rl_mod == "video" and r.get("video_frames"):
+    if rl_mod == "video" and r.get("video_frames") and not use_native_video:
         msgs = _build_grpo_video_prompt_messages(
             r,
             data_root=data_root,
@@ -104,7 +105,7 @@ def _prepare_single_grpo_row(
                 data_root=data_root,
                 system_prompt=system_prompt,
                 prefer_mp4=prefer_mp4,
-                max_video_frames=max_video_frames,
+                max_video_frames=video_prompt_keyframes if rl_mod == "video" else max_video_frames,
                 include_target_assistant=False,
                 hf_dataset_repo=hf_dataset_repo,
             )
@@ -140,6 +141,7 @@ def _prepare_grpo_rows(
     video_prompt_keyframes: int,
     video_reward_keyframes: int,
     hf_dataset_repo: str | None,
+    use_native_video: bool = True,
 ) -> list[dict[str, Any]]:
     """Eagerly prepare a small slice of GRPO rows (used by `--dry-run`)."""
     return [
@@ -152,6 +154,7 @@ def _prepare_grpo_rows(
             video_prompt_keyframes=video_prompt_keyframes,
             video_reward_keyframes=video_reward_keyframes,
             hf_dataset_repo=hf_dataset_repo,
+            use_native_video=use_native_video,
         )
         for r in rows
     ]
@@ -167,6 +170,7 @@ def _build_lazy_grpo_dataset(
     video_prompt_keyframes: int,
     video_reward_keyframes: int,
     hf_dataset_repo: str | None,
+    use_native_video: bool = True,
 ) -> Any:
     """Build a genuine HF `datasets.Dataset` with lazy on-the-fly image/keyframe loading (0s startup)."""
     from datasets import Dataset
@@ -184,6 +188,7 @@ def _build_lazy_grpo_dataset(
                 video_prompt_keyframes=video_prompt_keyframes,
                 video_reward_keyframes=video_reward_keyframes,
                 hf_dataset_repo=hf_dataset_repo,
+                use_native_video=use_native_video,
             )
             for i in batch["row_idx"]
         ]
@@ -357,18 +362,29 @@ def _build_grpo_config(
     from trl import GRPOConfig
 
     gcfg = cfg["grpo"]
-    max_steps = int(smoke_steps) if smoke_steps is not None else int(gcfg.get("max_steps", 300))
+    num_gens = int(gcfg.get("num_generations", 6))
+    max_steps = int(smoke_steps) if smoke_steps is not None else int(gcfg.get("max_steps", 60))
+    # For smoke checks, run 3 prompts/step (text + image + video) with 1 prompt per generation batch
+    grad_accum = (
+        3 * num_gens
+        if smoke_steps is not None
+        else int(gcfg.get("gradient_accumulation_steps", 24))
+    )
+    steps_per_gen = (
+        num_gens
+        if smoke_steps is not None
+        else int(gcfg.get("steps_per_generation", num_gens))
+    )
     grpo_kwargs: dict[str, Any] = {
         "output_dir": str(out_dir),
         "run_name": run_name,
         "max_steps": max_steps,
         "per_device_train_batch_size": int(gcfg.get("per_device_train_batch_size", 1)),
-        "gradient_accumulation_steps": int(gcfg.get("gradient_accumulation_steps", 8)),
-        "num_generations": int(gcfg.get("num_generations", 6)),
+        "gradient_accumulation_steps": grad_accum,
+        "num_generations": num_gens,
         "num_iterations": int(gcfg.get("num_iterations", 1)),
-        "max_prompt_length": int(gcfg.get("max_prompt_length", 2560)),
-        "max_completion_length": int(gcfg.get("max_completion_length", 3072)),
-        "learning_rate": float(gcfg.get("learning_rate", 5.0e-6)),
+        "max_completion_length": int(gcfg.get("max_completion_length", 8192)),
+        "learning_rate": float(gcfg.get("learning_rate", 1.2e-5)),
         "lr_scheduler_type": str(gcfg.get("lr_scheduler_type", "cosine")),
         "max_grad_norm": float(gcfg.get("max_grad_norm", 1.0)),
         "beta": float(gcfg.get("beta", 0.04)),
@@ -376,14 +392,18 @@ def _build_grpo_config(
         "top_p": float(gcfg.get("top_p", 0.95)),
         "top_k": int(gcfg.get("top_k", 64)),
         "bf16": bool(gcfg.get("bf16", True)),
-        "logging_steps": 1 if smoke_steps is not None else int(gcfg.get("logging_steps", 5)),
-        "save_steps": int(gcfg.get("save_steps", 50)),
-        "save_total_limit": int(gcfg.get("save_total_limit", 4)),
+        "logging_steps": 1 if smoke_steps is not None else int(gcfg.get("logging_steps", 2)),
+        "save_steps": int(gcfg.get("save_steps", 10)),
+        "save_total_limit": int(gcfg.get("save_total_limit", 8)),
         "remove_unused_columns": False,
         "report_to": report_to,
         "seed": int(gcfg.get("seed", 2026)),
     }
     sig = inspect.signature(GRPOConfig.__init__).parameters
+    if "steps_per_generation" in sig:
+        grpo_kwargs["steps_per_generation"] = steps_per_gen
+    if "max_prompt_length" in sig and gcfg.get("max_prompt_length"):
+        grpo_kwargs["max_prompt_length"] = int(gcfg["max_prompt_length"])
     if "loss_type" in sig and gcfg.get("loss_type"):
         grpo_kwargs["loss_type"] = str(gcfg["loss_type"])
     warmup_val = float(gcfg.get("warmup_ratio", 0.05))
@@ -502,6 +522,299 @@ def _patch_vllm_gemma4_weight_sync(trainer: Any, merged_model_path: Path) -> Non
     vg._weight_metadata = None
 
 
+def _extract_prompt_videos(prompts: list[Any]) -> list[list[Any] | None] | None:
+    """Return per-prompt PIL video frame lists if any prompt carries `{"type": "video"}`, else None."""
+    out: list[list[Any] | None] = []
+    has_videos = False
+    for prompt in prompts:
+        frames: list[Any] | None = None
+        if isinstance(prompt, list):
+            for msg in prompt:
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(content, list):
+                    for part in content:
+                        if isinstance(part, dict) and part.get("type") == "video" and isinstance(part.get("video"), list):
+                            frames = part["video"]
+                            has_videos = True
+                            break
+                if frames is not None:
+                    break
+        out.append(frames)
+    return out if has_videos else None
+
+
+def _build_video_placeholder_messages(prompt: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Clone messages replacing inline PIL video lists with `{"type": "video"}` placeholders for vLLM."""
+    cloned: list[dict[str, Any]] = []
+    for msg in prompt:
+        content = msg.get("content")
+        if isinstance(content, list):
+            new_parts = [
+                {"type": "video"} if (isinstance(p, dict) and p.get("type") == "video") else p
+                for p in content
+            ]
+            cloned.append({**msg, "content": new_parts})
+        else:
+            cloned.append(msg)
+    return cloned
+
+
+def _align_mm_token_type_ids(
+    mm_prompt: Any, prompt_len: int, total_len: int, device: Any
+) -> Any:
+    """Align prompt-only `mm_token_type_ids` to `(B, total_len)` matching left-padded prompt + completion."""
+    import torch
+
+    mm = mm_prompt.to(device)
+    if mm.size(1) < prompt_len:
+        mm = torch.cat([mm.new_zeros((mm.size(0), prompt_len - mm.size(1))), mm], dim=1)
+    elif mm.size(1) > prompt_len:
+        mm = mm[:, -prompt_len:]
+    comp_len = total_len - prompt_len
+    if comp_len > 0:
+        mm = torch.cat([mm, mm.new_zeros((mm.size(0), comp_len))], dim=1)
+    return mm
+
+
+def _build_gemma4_grpo_trainer_class() -> type:
+    """Create a TRL GRPOTrainer subclass with native Gemma 4 `{"type": "video"}` rollout & loss support."""
+    import numpy as np
+    import torch
+    from trl import GRPOTrainer
+
+    class Gemma4MultimodalGRPOTrainer(GRPOTrainer):
+        """Extends TRL 1.20 GRPOTrainer so `rl_video` uses exact native Gemma 4 video tokens & tensors."""
+
+        _active_video_state: dict[str, Any] | None = None
+        _step_video_inputs: dict[str, Any] | None = None
+        _logged_native_video_once: bool = False
+
+        def _tokenize_prompts(self, prompts: list[Any]):
+            videos = _extract_prompt_videos(prompts)
+            if videos is None:
+                self._active_video_state = None
+                return super()._tokenize_prompts(prompts)
+
+            bsz = len(prompts)
+            if any(v is None for v in videos):
+                raise ValueError(
+                    "Native Gemma 4 video GRPO requires single-modality generation batches "
+                    "(set steps_per_generation == num_generations)."
+                )
+            first_frames = videos[0]
+            assert first_frames is not None
+            n_frames = len(first_frames)
+            v_meta = {
+                "fps": 1.0,
+                "total_num_frames": n_frames,
+                "frames_indices": list(range(n_frames)),
+                "duration": float(n_frames),
+            }
+            placeholder_msgs = _build_video_placeholder_messages(prompts[0])
+            prompt_str = self.processing_class.apply_chat_template(
+                placeholder_msgs,
+                tokenize=False,
+                add_generation_prompt=True,
+                **self.chat_template_kwargs,
+            )
+            frames_np = np.stack([np.asarray(fr, dtype=np.uint8) for fr in first_frames], axis=0)
+            vllm_reqs = [
+                {"prompt": prompt_str, "multi_modal_data": {"video": (frames_np, v_meta)}}
+                for _ in range(bsz)
+            ]
+
+            # Encode the single unique native video prompt once via Gemma4Processor and repeat B times
+            vid_one = self.processing_class.apply_chat_template(
+                prompts[0],
+                tokenize=True,
+                return_dict=True,
+                return_tensors="pt",
+                add_generation_prompt=True,
+                processor_kwargs={"video_metadata": [v_meta]},
+                **self.chat_template_kwargs,
+            )
+            input_ids_1 = vid_one["input_ids"]  # (1, P)
+            pvv_1 = vid_one["pixel_values_videos"]  # (F, max_patches, D)
+            vpid_1 = vid_one["video_position_ids"]  # (F, max_patches, 2)
+            nf_1 = vid_one.get("num_frames_per_video")
+            if nf_1 is None:
+                nf_1 = torch.tensor([n_frames], dtype=torch.long)
+            elif not isinstance(nf_1, torch.Tensor):
+                nf_1 = torch.tensor(nf_1, dtype=torch.long)
+            nf_1 = nf_1.reshape(-1)
+            mm_1 = vid_one.get("mm_token_type_ids")
+
+            vid_inputs: dict[str, Any] = {
+                "input_ids": input_ids_1.repeat(bsz, 1),
+                "pixel_values_videos": pvv_1.repeat(bsz, 1, 1),
+                "video_position_ids": vpid_1.repeat(bsz, 1, 1),
+                "num_frames_per_video": nf_1.repeat(bsz),
+            }
+            if mm_1 is not None:
+                vid_inputs["mm_token_type_ids"] = mm_1.repeat(bsz, 1)
+
+            self._active_video_state = {
+                "vllm_reqs": vllm_reqs,
+                "vid_inputs": vid_inputs,
+                "n_frames": n_frames,
+            }
+            prompt_ids = [input_ids_1[0].tolist() for _ in range(bsz)]
+            return prompt_ids, None, {}
+
+        def _get_per_token_logps_and_entropies(
+            self,
+            model,
+            input_ids,
+            attention_mask,
+            logits_to_keep,
+            batch_size=None,
+            compute_entropy=False,
+            compute_aux_loss=False,
+            **kwargs,
+        ):
+            vctx = self._step_video_inputs
+            if vctx is None and self._active_video_state is not None:
+                vctx = self._active_video_state["vid_inputs"]
+            if vctx is None:
+                return super()._get_per_token_logps_and_entropies(
+                    model,
+                    input_ids,
+                    attention_mask,
+                    logits_to_keep,
+                    batch_size=batch_size,
+                    compute_entropy=compute_entropy,
+                    compute_aux_loss=compute_aux_loss,
+                    **kwargs,
+                )
+
+            device = input_ids.device
+            chunk_bs = batch_size or input_ids.size(0)
+            pvv = vctx["pixel_values_videos"].to(device)
+            vpid = vctx["video_position_ids"].to(device)
+            nf = vctx["num_frames_per_video"].to(device)
+            cum_f = torch.cat([nf.new_zeros(1), nf.cumsum(0)])
+
+            mm_ids = kwargs.get("mm_token_type_ids")
+            if mm_ids is None and "mm_token_type_ids" in vctx:
+                prompt_len = input_ids.size(1) - logits_to_keep
+                mm_ids = _align_mm_token_type_ids(vctx["mm_token_type_ids"], prompt_len, input_ids.size(1), device)
+            elif mm_ids is not None:
+                mm_ids = mm_ids.to(device)
+            sampling_mask = kwargs.get("sampling_mask")
+
+            all_logps = []
+            all_entropies = []
+            all_aux_losses = []
+            for start in range(0, input_ids.size(0), chunk_bs):
+                end = min(start + chunk_bs, input_ids.size(0))
+                f_start, f_end = int(cum_f[start].item()), int(cum_f[end].item())
+                input_ids_batch = input_ids[start:end]
+                attention_mask_batch = attention_mask[start:end]
+                model_inputs: dict[str, Any] = {
+                    "input_ids": input_ids_batch,
+                    "attention_mask": attention_mask_batch,
+                    "pixel_values_videos": pvv[f_start:f_end],
+                    "video_position_ids": vpid[f_start:f_end],
+                    "num_frames_per_video": nf[start:end],
+                }
+                if mm_ids is not None:
+                    model_inputs["mm_token_type_ids"] = mm_ids[start:end]
+                if compute_aux_loss:
+                    model_inputs["output_router_logits"] = True
+                if sampling_mask is not None:
+                    support_ids = sampling_mask.new_full((*input_ids_batch.shape, sampling_mask.size(-1)), -1)
+                    support_ids[:, -logits_to_keep:] = sampling_mask[start:end]
+                    model_inputs["support_ids"] = support_ids
+
+                labels = input_ids_batch.masked_fill(attention_mask_batch == 0, -100)
+                labels[:, :-logits_to_keep] = -100
+                with self.accelerator.autocast():
+                    outputs = model(**model_inputs, labels=labels, fused_lm_head=True)
+                all_logps.append(outputs.log_probs[:, -logits_to_keep:])
+                if compute_entropy:
+                    all_entropies.append(outputs.entropy[:, -logits_to_keep:])
+                if compute_aux_loss:
+                    all_aux_losses.append(outputs.aux_loss)
+
+            logps = torch.cat(all_logps, dim=0)
+            entropies = torch.cat(all_entropies, dim=0) if compute_entropy else None
+            aux_loss = torch.stack(all_aux_losses).mean() if compute_aux_loss else None
+            return logps, entropies, aux_loss
+
+        def _generate_and_score_completions(self, inputs):
+            try:
+                output = super()._generate_and_score_completions(inputs)
+                if self._active_video_state is not None:
+                    vi = self._active_video_state["vid_inputs"]
+                    device = output["prompt_ids"].device
+                    nf = vi["num_frames_per_video"].to(device)
+                    splits = nf.tolist()
+                    output["pixel_values_videos"] = list(
+                        torch.split(vi["pixel_values_videos"].to(device), splits, dim=0)
+                    )
+                    output["video_position_ids"] = list(
+                        torch.split(vi["video_position_ids"].to(device), splits, dim=0)
+                    )
+                    output["num_frames_per_video"] = nf
+                    if "mm_token_type_ids" in vi:
+                        p_len = output["prompt_ids"].size(1)
+                        total_len = p_len + output["completion_ids"].size(1)
+                        output["mm_token_type_ids"] = _align_mm_token_type_ids(
+                            vi["mm_token_type_ids"], p_len, total_len, device
+                        )
+                    if not self._logged_native_video_once:
+                        self._logged_native_video_once = True
+                        vid_tok_id = getattr(self.processing_class, "video_token_id", None)
+                        v_toks = (
+                            int((output["prompt_ids"][0] == vid_tok_id).sum().item())
+                            if vid_tok_id is not None
+                            else -1
+                        )
+                        print(
+                            f"[grpo-video] Native Gemma 4 video verified: vllm_prompt_len={output['prompt_ids'].size(1)}, "
+                            f"hf_prompt_len={vi['input_ids'].size(1)}, video_tokens={v_toks}, "
+                            f"frames={self._active_video_state['n_frames']}",
+                            flush=True,
+                        )
+                return output
+            finally:
+                self._active_video_state = None
+
+        def _compute_loss(self, model, inputs):
+            if "pixel_values_videos" not in inputs:
+                return super()._compute_loss(model, inputs)
+            pvv = inputs["pixel_values_videos"]
+            vpid = inputs["video_position_ids"]
+            self._step_video_inputs = {
+                "pixel_values_videos": torch.cat(pvv, dim=0) if isinstance(pvv, list) else pvv,
+                "video_position_ids": torch.cat(vpid, dim=0) if isinstance(vpid, list) else vpid,
+                "num_frames_per_video": inputs["num_frames_per_video"],
+            }
+            try:
+                return super()._compute_loss(model, inputs)
+            finally:
+                self._step_video_inputs = None
+
+    return Gemma4MultimodalGRPOTrainer
+
+
+def _patch_vllm_colocate_video(trainer: Any) -> None:
+    """Allow colocated `vllm.LLM.generate` to receive native Gemma 4 `multi_modal_data={'video': ...}`."""
+    vg = getattr(trainer, "vllm_generation", None)
+    if vg is None or getattr(vg, "mode", None) != "colocate" or not hasattr(vg, "llm"):
+        return
+    orig_generate = vg.llm.generate
+
+    def _video_aware_generate(prompts_arg: Any, *args: Any, **kwargs: Any) -> Any:
+        st = getattr(trainer, "_active_video_state", None)
+        if st is not None and isinstance(prompts_arg, list) and len(prompts_arg) == len(st["vllm_reqs"]):
+            prompts_arg = st["vllm_reqs"]
+        return orig_generate(prompts_arg, *args, **kwargs)
+
+    vg.llm.generate = _video_aware_generate
+    print("[grpo-vllm] Patched colocate vllm.LLM.generate for native Gemma 4 video inputs.", flush=True)
+
+
 def run_grpo_stage(
     cfg: dict[str, Any],
     *,
@@ -580,7 +893,9 @@ def run_grpo_stage(
     import torch
     from peft import LoraConfig
     from transformers import AutoProcessor
-    from trl import GRPOTrainer
+
+    Gemma4MultimodalGRPOTrainer = _build_gemma4_grpo_trainer_class()
+    use_native_video = not (want_vllm and vllm_mode == "server")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     token = os.environ.get("HF_TOKEN")
@@ -611,9 +926,10 @@ def run_grpo_stage(
             system_prompt=cfg.get("system_prompt", ""),
             prefer_mp4=bool(vcfg.get("prefer_mp4", False)),
             max_video_frames=int(vcfg.get("max_frames", 24)),
-            video_prompt_keyframes=int(gcfg.get("video_prompt_keyframes", 8)),
+            video_prompt_keyframes=int(gcfg.get("video_prompt_keyframes", 16)),
             video_reward_keyframes=int(cfg["reward"].get("video_reward_keyframes", 6)),
             hf_dataset_repo=hf_repo,
+            use_native_video=use_native_video,
         )
         report_to, run_name = configure_wandb_env(
             cfg, run_name=f"tunevlm-{cfg['stage_name']}", is_smoke=is_smoke
@@ -639,32 +955,34 @@ def run_grpo_stage(
         vol_cb = build_volume_commit_callback(on_checkpoint_save)
         callbacks = [vol_cb] if vol_cb is not None else []
 
-        # In single-GPU `colocate` mode, ensure vLLM allows multi-image video keyframes (default is 1 image!)
+        # In single-GPU `colocate` mode, enable both image=1 and native video=1 (matching SFT2 & eval_frozen 1:1!)
         _orig_vllm_llm_init = None
         if want_vllm and vllm_mode == "colocate":
             try:
                 import vllm
 
-                max_imgs = max(1, int(gcfg.get("video_prompt_keyframes", 8)))
                 _orig_vllm_llm_init = vllm.LLM.__init__
+                mm_limits = {"image": 1, "video": 1} if use_native_video else {"image": max(1, int(gcfg.get("video_prompt_keyframes", 16)))}
 
                 def _patched_vllm_llm_init(self_llm: Any, *a: Any, **kw: Any) -> None:
-                    kw.setdefault("limit_mm_per_prompt", {"image": max_imgs})
+                    kw.setdefault("limit_mm_per_prompt", mm_limits)
+                    if use_native_video:
+                        kw.setdefault("mm_processor_kwargs", {"do_sample_frames": False})
                     kw.setdefault("trust_remote_code", True)
-                    kw.setdefault("max_model_len", int(gcfg.get("vllm_max_model_len", 12288)))
+                    kw.setdefault("max_model_len", int(gcfg.get("vllm_max_model_len", 10240)))
                     _orig_vllm_llm_init(self_llm, *a, **kw)
 
                 vllm.LLM.__init__ = _patched_vllm_llm_init  # type: ignore[method-assign]
                 print(
-                    f"[grpo-vllm] Patched colocate vllm.LLM defaults: limit_mm_per_prompt={{'image': {max_imgs}}}, "
-                    f"max_model_len={gcfg.get('vllm_max_model_len', 12288)}",
+                    f"[grpo-vllm] Patched colocate vllm.LLM defaults: limit_mm_per_prompt={mm_limits}, "
+                    f"max_model_len={gcfg.get('vllm_max_model_len', 10240)}",
                     flush=True,
                 )
             except Exception as exc:
                 print(f"[grpo-vllm] Warning: could not patch colocate vllm.LLM defaults: {exc}", flush=True)
 
         try:
-            trainer = GRPOTrainer(
+            trainer = Gemma4MultimodalGRPOTrainer(
                 model=model,
                 processing_class=processor,
                 reward_funcs=[reward_fn],
@@ -679,6 +997,8 @@ def run_grpo_stage(
 
                 vllm.LLM.__init__ = _orig_vllm_llm_init  # type: ignore[method-assign]
         _patch_vllm_gemma4_weight_sync(trainer, merged_model_path)
+        if use_native_video:
+            _patch_vllm_colocate_video(trainer)
         existing_ckpts = sorted(out_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
         resume_from_ckpt = str(existing_ckpts[-1]) if existing_ckpts else None
         print(

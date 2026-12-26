@@ -165,9 +165,10 @@ def main() -> None:
         cfg,
         smoke_steps=args.smoke_steps,
         no_push_to_hub=True,
-        on_checkpoint_save=syncer.sync,
+        on_checkpoint_save=None if args.smoke_steps is not None else syncer.sync,
     )
-    syncer.sync()
+    if args.smoke_steps is None:
+        syncer.sync()
     print("[hf-grpo] GRPO + MODAL SYNC COMPLETE:", json.dumps(summary, indent=2), flush=True)
 
 

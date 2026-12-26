@@ -503,9 +503,12 @@ class StrudelGRPORewardFunction:
             else 0.5
         )
         components = {
-            "clap_text": _clamp01(((clap_val if clap_val is not None else 0.30) - 0.05) / 0.60),
+            # Sharpened dynamic ranges matching empirical SFT2/RL distributions:
+            # CLAP [0.15, 0.50] -> [0, 1] (1.7x sharper prompt fidelity) and
+            # EmbeddingGemma-2 visual-audio [0.58, 0.74] -> [0, 1] (1.6x sharper visual grounding).
+            "clap_text": _clamp01(((clap_val if clap_val is not None else 0.30) - 0.15) / 0.35),
             "audiobox": audiobox_norm,
-            "visual_audio_sim": _clamp01(((vis_val if vis_val is not None else 0.65) - 0.55) / 0.25),
+            "visual_audio_sim": _clamp01(((vis_val if vis_val is not None else 0.65) - 0.58) / 0.16),
             "cut_sync": item["cut_score"],
             "form_structure": item["form_score"],
         }

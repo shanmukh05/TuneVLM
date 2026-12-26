@@ -6,28 +6,28 @@ eval_file: "packed/eval_frozen.jsonl"
 grpo:
   # Always start GRPO from the merged Stage 2 SFT checkpoint and attach a fresh RL LoRA adapter
   merged_sft_model_subdir: "tunevlm_gemma4_12b_stage2_v21_r2/merged_model"
-  output_subdir: "tunevlm_gemma4_12b_stage3_grpo_v21"
+  output_subdir: "tunevlm_gemma4_12b_stage3_grpo_v21_r2"
   hub_repo_id: "tensorfiend/tunevlm-gemma4-12b"
-  max_steps: 200
+  max_steps: 60                        # 60 optimizer steps x 4 prompts/step = 240 unique prompts (1,440 rollouts)
   per_device_train_batch_size: 1
-  gradient_accumulation_steps: 6       # Equals num_generations=6 (1 prompt x 6 rollouts/step -> pure single-modality batches)
-  num_generations: 6                   # Group size G=6 (fits cleanly on 141GB H200 with 16-keyframe video context)
-  num_iterations: 2                    # 2 GRPO updates per rollout batch (2x learning per audio render)
-  video_prompt_keyframes: 16           # 16 evenly-spaced keyframes (~1.5s spacing) for rich video pacing & cut awareness
-  max_prompt_length: 4608              # Full headroom for 16 keyframes (~4,096 vision tokens) + prompt text
+  steps_per_generation: 6              # 1 prompt x 6 rollouts per generation batch (pure single-modality, zero padding waste)
+  gradient_accumulation_steps: 24      # 4 distinct prompts (24 rollouts) per optimizer step -> 4x lower variance & mixed modalities
+  num_generations: 6                   # Group size G=6
+  num_iterations: 1                    # Pure on-policy (zero off-policy IS drift; skips redundant old_per_token_logps pass)
+  video_prompt_keyframes: 16           # 16 evenly-spaced frames fed as native Gemma 4 `{"type": "video"}` (~1,120 tokens, matches SFT2/eval 1:1!)
   max_completion_length: 8192          # Generous budget so Strudel scripts never truncate mid-rollout
-  learning_rate: 2.5e-5                # LoRA GRPO LR (5e-6 gave KL=0.0009 / flat reward)
+  learning_rate: 1.2e-5                # Calibrated LoRA GRPO LR (2.5e-5 spiked KL=0.0446 & collapsed after step 100)
   lr_scheduler_type: "cosine"
-  warmup_ratio: 0.05
-  beta: 0.02                           # Balanced KL anchor: strong reward gains without MusicPrefs FAD/MAD drift
+  warmup_ratio: 0.10
+  beta: 0.04                           # Firm KL anchor to SFT2: improves rewards without MusicPrefs/Text drift
   loss_type: "dapo"                    # Token-level mean loss: eliminates GRPO length bias against long loops with O(1) scale
   max_grad_norm: 1.0
   temperature: 1.0
   top_p: 0.95
   top_k: 64
   bf16: true
-  logging_steps: 5
-  save_steps: 25
+  logging_steps: 2
+  save_steps: 10
   save_total_limit: 8
   seed: 2026
   merge_on_complete: true
@@ -39,7 +39,7 @@ grpo:
   vllm_gpu_memory_utilization: 0.85
   vllm_colocate_gpu_memory_utilization: 0.42
   vllm_enable_sleep_mode: true
-  vllm_max_model_len: 13312            # 4,608 prompt + 8,192 completion headroom for 16-keyframe videos
+  vllm_max_model_len: 10240            # ~1,400 native-video prompt + 8,192 completion headroom
 
 reward:
   render_workers: 6                    # Parallel Node Superdough WAV workers
@@ -55,17 +55,17 @@ reward:
   overlong_hard_chars: 12000
   weights:
     text:
-      clap_text: 0.50
-      audiobox: 0.35
+      clap_text: 0.60                  # Sharp prompt fidelity: prevents Audiobox hacking toward generic ambient pads
+      audiobox: 0.25
       form_structure: 0.15
     image:
-      visual_audio_sim: 0.40
-      clap_text: 0.20                  # Dynamically redistributed when prompt is minimal/generic
-      audiobox: 0.30
-      form_structure: 0.10
-    video:
-      visual_audio_sim: 0.30
-      cut_sync: 0.20
-      clap_text: 0.15                  # Dynamically redistributed when prompt is minimal/generic
+      visual_audio_sim: 0.55           # On unguided images (skip_clap=True): vis=61%, audiobox=28%, form=11%
+      clap_text: 0.10                  # Dynamically redistributed when prompt is minimal/generic
       audiobox: 0.25
       form_structure: 0.10
+    video:
+      visual_audio_sim: 0.45           # On unguided cut-free videos: vis=64%, audiobox=24%, form=11%
+      cut_sync: 0.20                   # Dynamically redistributed when clip has no detected scene cuts
+      clap_text: 0.10                  # Dynamically redistributed when prompt is minimal/generic
+      audiobox: 0.17
+      form_structure: 0.08
