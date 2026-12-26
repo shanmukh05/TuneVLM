@@ -77,6 +77,7 @@ def main() -> None:
     parser.add_argument("--flavor", default="h200", help="HF Jobs GPU flavor (default: h200)")
     parser.add_argument("--timeout", default="6h", help="Max job duration (default: 6h)")
     parser.add_argument("--name", default="tunevlm-sft2-v21", help="HF Job name")
+    parser.add_argument("--run-tag", default="v21_r2", help="W&B stage_name suffix (default: v21_r2)")
     parser.add_argument("--batch-size", type=int, default=4, help="per_device_train_batch_size (default: 4 for H200)")
     parser.add_argument("--grad-accum", type=int, default=4, help="gradient_accumulation_steps (default: 4 -> eff_bs=16)")
     parser.add_argument("--num-workers", type=int, default=8, help="dataloader_num_workers (default: 8)")
@@ -122,7 +123,7 @@ def main() -> None:
 
     smoke_flag = f" --smoke-steps {args.smoke_steps}" if args.smoke_steps is not None else ""
     train_flags = (
-        f" --batch-size {args.batch_size} --grad-accum {args.grad_accum} "
+        f" --run-tag {args.run_tag} --batch-size {args.batch_size} --grad-accum {args.grad_accum} "
         f"--num-workers {args.num_workers} --no-stage-local{smoke_flag}"
     )
     media_tar_remote = "_code_bundles/stage2_v21_media.tar"

@@ -346,20 +346,48 @@ def _make_tunevlm_trainer(
     precomputed_lengths: list[int] | None,
     liger_flce: tuple[Any | None, Any | None],
 ) -> Any:
+    from torch.utils.data import Sampler
     from transformers import Trainer
 
     flce_mean, flce_sum = liger_flce
 
+    class _ShuffledMicrobatchLengthSampler(Sampler[int]):
+        """Group similar-length rows into microbatches (zero padding waste), then shuffle microbatches
+        so every gradient-accumulation step mixes Video/Image/Text/Edit uniformly without modality shocks."""
+
+        def __init__(self, lengths: list[int], batch_size: int, seed: int = 2026) -> None:
+            super().__init__()
+            self.lengths = lengths
+            self.batch_size = max(1, int(batch_size))
+            self.seed = int(seed)
+            self._epoch = 0
+
+        def __iter__(self):
+            import random
+
+            rng = random.Random(self.seed + self._epoch)
+            self._epoch += 1
+            # Add tiny relative jitter (±5%) so microbatch pairings vary cleanly across epochs
+            order = sorted(
+                range(len(self.lengths)),
+                key=lambda i: self.lengths[i] * (0.95 + 0.10 * rng.random()),
+                reverse=True,
+            )
+            microbatches = [order[i : i + self.batch_size] for i in range(0, len(order), self.batch_size)]
+            rng.shuffle(microbatches)
+            for mb in microbatches:
+                yield from mb
+
+        def __len__(self) -> int:
+            return len(self.lengths)
+
     class _TuneVLMTrainer(Trainer):
         def _get_train_sampler(self, train_dataset=None):
             if precomputed_lengths is not None:
-                from transformers.trainer_pt_utils import LengthGroupedSampler
-
-                # Group lengths at microbatch granularity so each grad-accum step mixes modalities smoothly
-                return LengthGroupedSampler(
-                    self.args.train_batch_size,
-                    dataset=train_dataset or self.train_dataset,
-                    lengths=precomputed_lengths,
+                return _ShuffledMicrobatchLengthSampler(
+                    precomputed_lengths,
+                    batch_size=self.args.train_batch_size,
+                    seed=int(self.args.seed),
                 )
             return super()._get_train_sampler(train_dataset)
 
