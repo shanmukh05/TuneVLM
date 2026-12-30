@@ -33,7 +33,84 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+const staticCache = { samples: {}, details: {} };
+
+function _staticBriefText(brief) {
+  if (brief && typeof brief === 'object') return String(brief.music_prompt || '');
+  return String(brief || '');
+}
+
+async function _fetchJson(path) {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+async function staticApi(url) {
+  if (url === '/api/overview') return _fetchJson('./data/overview.json');
+  let m = url.match(/^\/api\/stages\/([^/]+)\/analytics$/);
+  if (m) return _fetchJson(`./data/analytics/${encodeURIComponent(m[1])}.json`);
+
+  m = url.match(/^\/api\/stages\/([^/]+)\/samples\?(.*)$/);
+  if (m) {
+    const stageId = decodeURIComponent(m[1]);
+    const params = new URLSearchParams(m[2]);
+    if (!staticCache.samples[stageId]) {
+      staticCache.samples[stageId] = await _fetchJson(`./data/stages/${encodeURIComponent(stageId)}/samples.json`);
+    }
+    const all = staticCache.samples[stageId];
+    const ql = (params.get('q') || '').trim().toLowerCase();
+    const status = params.get('status') || '';
+    const source = params.get('source') || '';
+    const minScore = params.has('min_score') ? Number(params.get('min_score')) : null;
+    const maxScore = params.has('max_score') ? Number(params.get('max_score')) : null;
+    const minDur = params.has('min_dur') ? Number(params.get('min_dur')) : null;
+    const maxDur = params.has('max_dur') ? Number(params.get('max_dur')) : null;
+
+    let filtered = all.filter((r) => {
+      if (status && r.status !== status) return false;
+      if (source && r.source !== source) return false;
+      if (minScore !== null && (r.best_composite_score == null || r.best_composite_score < minScore)) return false;
+      if (maxScore !== null && (r.best_composite_score == null || r.best_composite_score > maxScore)) return false;
+      const dur = Number(r.duration_sec || 0);
+      if (minDur !== null && dur < minDur) return false;
+      if (maxDur !== null && dur > maxDur) return false;
+      if (!ql) return true;
+      const hay = [r.sample_id, r.source, r.genre_hint || '', r.emotion_label || '', _staticBriefText(r.search_text)].join(' ').toLowerCase();
+      return hay.includes(ql);
+    });
+
+    const sort = params.get('sort') || 'id_asc';
+    filtered = [...filtered];
+    if (sort === 'score_asc') filtered.sort((a, b) => (a.best_composite_score ?? 99) - (b.best_composite_score ?? 99));
+    else if (sort === 'score_desc') filtered.sort((a, b) => (b.best_composite_score ?? -1) - (a.best_composite_score ?? -1));
+    else if (sort === 'cost_desc') filtered.sort((a, b) => (b.total_cost_usd || 0) - (a.total_cost_usd || 0));
+    else if (sort === 'rounds_desc') filtered.sort((a, b) => (b.rounds || 0) - (a.rounds || 0));
+    else if (sort === 'dur_desc') filtered.sort((a, b) => (b.duration_sec || 0) - (a.duration_sec || 0));
+    else if (sort === 'dur_asc') filtered.sort((a, b) => (a.duration_sec || 0) - (b.duration_sec || 0));
+    else if (sort === 'random') filtered.sort(() => Math.random() - 0.5);
+
+    const offset = Number(params.get('offset') || 0);
+    const limit = Number(params.get('limit') || 50);
+    return { total: filtered.length, offset, limit, items: filtered.slice(offset, offset + limit) };
+  }
+
+  m = url.match(/^\/api\/stages\/([^/]+)\/samples\/([^?]+)$/);
+  if (m) {
+    const stageId = decodeURIComponent(m[1]);
+    const sampleId = decodeURIComponent(m[2]);
+    if (!staticCache.details[stageId]) {
+      staticCache.details[stageId] = await _fetchJson(`./data/stages/${encodeURIComponent(stageId)}/details.json`);
+    }
+    const rec = staticCache.details[stageId][sampleId];
+    if (!rec) throw new Error(`Sample ${sampleId} not found`);
+    return rec;
+  }
+  throw new Error(`Unsupported static route: ${url}`);
+}
+
 async function api(url, opts = {}) {
+  if (window.STATIC_STUDIO_MODE) return staticApi(url);
   const res = await fetch(url, opts);
   if (!res.ok) throw new Error(await res.text());
   return res.json();
@@ -68,6 +145,17 @@ async function loadOverview() {
   const costs = state.overview.costs || {};
   $('global-cost').textContent = `$${(costs.total_usd || 0).toFixed(2)}`;
   $('global-cache').textContent = `cache ${Math.round((costs.avg_cache_hit_ratio || 0) * 100)}%`;
+
+  if (state.overview.read_only) {
+    const badge = document.querySelector('.badge-v2');
+    if (badge) badge.textContent = window.STATIC_STUDIO_MODE ? 'STATIC SHOWCASE' : 'QA STUDIO · READ-ONLY';
+    const qaBar = document.querySelector('.qa-bar');
+    if (qaBar) qaBar.hidden = true;
+    const qaStrip = document.querySelector('.qa-details-strip');
+    if (qaStrip) qaStrip.hidden = true;
+    const filterQa = $('filter-qa');
+    if (filterQa) filterQa.hidden = true;
+  }
 
   const nav = $('stage-tabs');
   nav.innerHTML = '';
@@ -365,7 +453,7 @@ function renderQaBar(qa) {
 }
 
 async function saveQa(payload) {
-  if (!state.detail) return;
+  if (!state.detail || state.overview?.read_only) return;
   const saved = await api(`/api/stages/${state.stageId}/samples/${state.detail.sample_id}/review`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -465,13 +553,18 @@ async function setupAudioPlayer(rec) {
   state.bufB = null;
   state.playOffsetSec = 0;
   state.activeTrack = rec.audio_url ? 'a' : 'b';
+  const hasTrackA = Boolean(rec.audio_url);
   const hasTrackB = Boolean(att?.rendered_audio_url || att?.strudel_code);
+  document.querySelector('[data-lane="a"]').hidden = !hasTrackA;
+  $('btn-track-a').hidden = !hasTrackA;
   $('wave-b-lane').hidden = !hasTrackB;
   $('btn-track-b').hidden = !hasTrackB;
-  $('render-ondemand-btn').hidden = !att?.strudel_code;
+  $('render-ondemand-btn').hidden = !att?.strudel_code || state.overview?.allow_render === false;
   $('toggle-repl-btn').hidden = !att?.strudel_code;
   $('repl-drawer').hidden = true;
-  $('render-status-msg').textContent = att?.rendered_audio_url ? '(cached)' : (att?.strudel_code ? '(not rendered yet)' : '');
+  $('render-status-msg').textContent = att?.rendered_audio_url
+    ? (window.STATIC_STUDIO_MODE ? '(pre-rendered MP3)' : '(cached)')
+    : (att?.strudel_code ? '(not rendered yet)' : '');
 
   try {
     if (rec.audio_url) state.bufA = await decodeAudioUrl(rec.audio_url);
@@ -1054,11 +1147,11 @@ function bindEvents() {
       switchTrack('a');
     } else if (e.key === 'b') {
       switchTrack('b');
-    } else if (e.key === '1') {
+    } else if (e.key === '1' && !state.overview?.read_only) {
       document.querySelector('.qa-approve')?.click();
-    } else if (e.key === '2') {
+    } else if (e.key === '2' && !state.overview?.read_only) {
       document.querySelector('.qa-flag')?.click();
-    } else if (e.key === '3') {
+    } else if (e.key === '3' && !state.overview?.read_only) {
       document.querySelector('.qa-reject')?.click();
     }
   });

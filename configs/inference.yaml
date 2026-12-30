@@ -1,0 +1,52 @@
+# TuneVLM — Production Gemma 4 12B vLLM Multimodal Inference Config
+# Deploy with: modal deploy scripts/modal_inference.py
+#
+# Winning stack from Modal inference benchmark (20 stratified Frozen Eval prompts):
+#   L40S + Strudel-calibrated W4A16 GPTQ (7.24 GB Marlin INT4, vision/audio/lm_head BF16)
+#   + FP8 KV cache + Arctic Suffix Speculative Decoding + APC + OMP_NUM_THREADS=1
+#   -> 247.6 tok/s median (400.3 tok/s edits), 9.34 s E2E, 696.9 tok/s @ 4x conc,
+#      95.0% Strudel AST compile, $2.34-$6.07 per 1,000 compositions.
+
+model: "/vol/tunelm-v2-data/checkpoints/tunevlm_gemma4_12b_stage3_grpo_v21_r2/quant_w4a16_gptq"
+revision: "main"
+hf_secret: "tunelm"
+hf_cache_volume: "tunelm-v2-hf-cache"
+data_volume: "tunelm-v2-data"
+
+gpu: "L40S"
+# Pre-quantized compressed-tensors checkpoint (auto-detected by vLLM; leave null)
+quantization: null
+kv_cache_dtype: "fp8"
+gpu_memory_utilization: 0.88
+max_num_batched_tokens: 4096
+enable_prefix_caching: true
+enable_chunked_prefill: true
+
+# Lossless Arctic Suffix Speculative Decoding (0 extra VRAM; 5-14x speedup on Strudel & edits)
+speculative_method: "suffix"
+num_speculative_tokens: 5
+
+# Modal GPU Memory Snapshot (single-process vLLM V1 + warmup inside @modal.enter(snap=True))
+enable_gpu_snapshot: true
+snapshot_key: "w4a16-gptq-suffix-v1"
+
+max_model_len: 16384
+max_new_tokens: 6144
+max_video_frames: 24
+temperature: 0.6
+top_p: 0.95
+top_k: 64
+
+max_concurrent_inputs: 8
+scaledown_window: 120
+max_containers: 2
+
+system_prompt: >-
+  You are TuneVLM, an expert Strudel live-coding composer and audio programmer.
+  Given a text brief, edit request, image, or silent video clip (with optional scene-cut timestamps),
+  first reason concretely in your thinking block: for an image or silent video, briefly name the actual
+  visual subjects, setting, lighting, motion, and scene cuts you observe, then map those cues (or the text
+  brief) to tempo (`setcpm`), key/harmony, verified built-in/GM Strudel instruments, multi-bar `arrange()`
+  form, and cut pacing. Output a complete, idiomatic, directly executable Strudel JS script where every
+  defined voice is played via `$:`. Never reference external audio files or claim to hear audio. Output ONLY
+  valid Strudel JS in your final answer.

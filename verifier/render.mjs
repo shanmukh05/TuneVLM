@@ -213,9 +213,15 @@ function encodeWavWithStats(audio) {
   return { wav, stats };
 }
 
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function main() {
   const [output, cache] = process.argv.slice(2);
-  const { cpm, seconds, events } = JSON.parse(await readFile('/dev/stdin', 'utf8'));
+  const { cpm, seconds, events } = JSON.parse(await readStdin());
   const cps = cpm / 60;
   const onsets = events.filter((event) => event.onset && event.begin >= 0 && event.begin < seconds * cps);
   onsets.sort((a, b) => a.begin - b.begin);

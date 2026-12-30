@@ -30,6 +30,17 @@ def load_qa_map(stage_path: Path) -> dict[str, QAReviewRecord]:
     return out
 
 
+# Superseded SFT / GRPO eval runs hidden from the Viewer tabs (kept on disk for archival/ablations)
+HIDDEN_EVAL_RUNS: frozenset[str] = frozenset(
+    {
+        "sft_stage2",
+        "sft_stage2_v21",
+        "grpo_stage3",
+        "grpo_stage3_v21",
+    }
+)
+
+
 def _discover_eval_runs(data_root: Path) -> list[str]:
     eval_root = data_root / "eval_results"
     if not eval_root.is_dir():
@@ -37,7 +48,7 @@ def _discover_eval_runs(data_root: Path) -> list[str]:
     return sorted(
         p.name
         for p in eval_root.iterdir()
-        if p.is_dir() and (p / "predictions.jsonl").is_file()
+        if p.is_dir() and p.name not in HIDDEN_EVAL_RUNS and (p / "predictions.jsonl").is_file()
     )
 
 

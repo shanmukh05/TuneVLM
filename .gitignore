@@ -9,6 +9,8 @@ __pycache__/
 *.py[cod]
 node_modules/
 /dist/
+web/.next/
+web/out/
 /checkpoints/
 /results/
 /datasets/
@@ -19,3 +21,4 @@ wandb/
 .cache/
 
 papers/
+spaces/qa_studio_static/
