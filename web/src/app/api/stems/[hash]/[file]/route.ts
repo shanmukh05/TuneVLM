@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { Readable } from "node:stream";
+import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NextRequest } from "next/server";
@@ -72,36 +73,24 @@ export async function GET(
 
   const info = await stat(filePath);
   const total = info.size;
-  const buf = await readFile(filePath);
-  const range = req.headers.get("range");
-
+  const range = req.headers.get("range")?.match(/^bytes=(\d*)-(\d*)$/);
+  let start = 0;
+  let end = total - 1;
   if (range) {
-    const match = range.match(/bytes=(\d*)-(\d*)/);
-    if (match) {
-      const start = match[1] ? parseInt(match[1], 10) : 0;
-      const end = match[2] ? Math.min(total - 1, parseInt(match[2], 10)) : total - 1;
-      if (start >= 0 && start <= end && end < total) {
-        const chunk = buf.subarray(start, end + 1);
-        return new Response(chunk, {
-          status: 206,
-          headers: {
-            "Content-Type": contentType,
-            "Content-Range": `bytes ${start}-${end}/${total}`,
-            "Accept-Ranges": "bytes",
-            "Content-Length": String(chunk.length),
-            "Cache-Control": "private, max-age=3600",
-          },
-        });
-      }
+    start = range[1] ? Number(range[1]) : Math.max(0, total - Number(range[2]));
+    if (range[1] && range[2]) end = Math.min(end, Number(range[2]));
+    if (start > end) {
+      return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${total}` } });
     }
   }
-
-  return new Response(buf, {
-    status: 200,
+  const stream = createReadStream(filePath, { start, end });
+  return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, {
+    status: range ? 206 : 200,
     headers: {
       "Content-Type": contentType,
       "Accept-Ranges": "bytes",
-      "Content-Length": String(total),
+      "Content-Length": String(end - start + 1),
+      ...(range ? { "Content-Range": `bytes ${start}-${end}/${total}` } : {}),
       "Cache-Control": "private, max-age=3600",
     },
   });

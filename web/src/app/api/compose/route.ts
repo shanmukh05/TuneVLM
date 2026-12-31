@@ -29,10 +29,6 @@ function validatePayload(body: unknown): ComposeRequestPayload | string {
   }
 
   const thinkingMode = b.thinkingMode === "fast" ? "fast" : "deep";
-  const numCandidates =
-    typeof b.numCandidates === "number"
-      ? Math.max(1, Math.min(2, Math.round(b.numCandidates)))
-      : 1;
 
   const historyRaw = Array.isArray(b.history) ? b.history : [];
   const history = historyRaw
@@ -78,7 +74,6 @@ function validatePayload(body: unknown): ComposeRequestPayload | string {
         ? "Score this video in Strudel."
         : "Write a Strudel composition that matches this image."),
     thinkingMode,
-    numCandidates,
     imageBase64,
     videoFramesBase64,
     videoDurationSec,
@@ -217,7 +212,6 @@ export async function POST(req: NextRequest) {
         modality: validated.modality,
         prompt: validated.prompt,
         enable_thinking: validated.thinkingMode === "deep",
-        num_candidates: validated.numCandidates ?? 1,
         image_jpeg_b64: validated.imageBase64 ?? null,
         frames_jpeg_b64: validated.videoFramesBase64 ?? null,
         video_duration_sec: validated.videoDurationSec ?? null,

@@ -95,7 +95,7 @@ export function ExportModal({
     const existing = stems
       .filter((s) => Boolean(s.audioUrl))
       .map((s) => ({ name: s.name, audioUrl: s.audioUrl! }));
-    if (existing.length > 0 && audioUrl) {
+    if (existing.length > 0 && existing.length === stems.length && audioUrl) {
       return { mixUrl: audioUrl, stemFiles: existing };
     }
 
@@ -112,8 +112,11 @@ export function ExportModal({
       mix?: { audioUrl?: string };
       stems?: Array<{ name: string; audioUrl?: string }>;
     };
+    if (!manifest.stems?.length || manifest.stems.some(st => !st.audioUrl)) {
+      throw new Error("Incomplete stem render. Please retry.");
+    }
     return {
-      mixUrl: manifest.mix?.audioUrl ?? audioUrl,
+      mixUrl: manifest.mix?.audioUrl,
       stemFiles: (manifest.stems ?? [])
         .filter((s) => Boolean(s.audioUrl))
         .map((s) => ({ name: s.name, audioUrl: s.audioUrl! })),
@@ -160,31 +163,19 @@ export function ExportModal({
           data: encoder.encode(strudelCode),
         });
 
-        if (mixUrl) {
-          const mixResp = await fetch(mixUrl);
-          if (mixResp.ok) {
-            const ext = mixUrl.endsWith(".mp3") ? "mp3" : "wav";
-            entries.push({
-              name: `${slug}/00-full-mix.${ext}`,
-              data: new Uint8Array(await mixResp.arrayBuffer()),
-            });
-          }
-        }
-
-        for (let i = 0; i < stemFiles.length; i++) {
-          const st = stemFiles[i];
-          const resp = await fetch(st.audioUrl);
-          if (!resp.ok) continue;
-          const idx = String(i + 1).padStart(2, "0");
-          const ext = st.audioUrl.endsWith(".mp3") ? "mp3" : "wav";
-          entries.push({
-            name: `${slug}/${idx}-${safeFilePart(st.name)}.${ext}`,
-            data: new Uint8Array(await resp.arrayBuffer()),
-          });
-        }
-
-        if (entries.length <= 1) {
-          throw new Error("Could not fetch stem WAV audio files for ZIP.");
+        if (!mixUrl) throw new Error("Missing master mix.");
+        const files = [{ name: "Full mix", audioUrl: mixUrl }, ...stemFiles];
+        for (let start = 0; start < files.length; start += 4) {
+          const batch = await Promise.all(files.slice(start, start + 4).map(async (st, offset) => {
+            const resp = await fetch(st.audioUrl);
+            if (!resp.ok) throw new Error(`Failed to download ${st.name} (HTTP ${resp.status}).`);
+            const idx = String(start + offset).padStart(2, "0");
+            const ext = st.audioUrl.endsWith(".mp3") ? "mp3" : "wav";
+            const data = new Uint8Array(await resp.arrayBuffer());
+            if (!data.length) throw new Error(`Empty audio file for ${st.name}.`);
+            return { name: `${slug}/${idx}-${safeFilePart(st.name)}.${ext}`, data };
+          }));
+          entries.push(...batch);
         }
 
         const zipBlob = buildZipBlob(entries);

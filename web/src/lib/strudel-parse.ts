@@ -476,7 +476,7 @@ export function parseStrudelCode(code: string): ParsedStrudelMeta {
   }
 
   if (dollarStarts.length > 0) {
-    for (let k = 0; k < dollarStarts.length && stems.length < 10; k++) {
+    for (let k = 0; k < dollarStarts.length; k++) {
       const start = dollarStarts[k].lineIdx;
       const nextDollar =
         k + 1 < dollarStarts.length ? dollarStarts[k + 1].lineIdx : lines.length;
@@ -496,7 +496,6 @@ export function parseStrudelCode(code: string): ParsedStrudelMeta {
         const openIdx = block.indexOf("(", stackMatch.index ?? 0);
         const args = extractBalancedCallArgs(block, openIdx);
         for (const arg of args) {
-          if (stems.length >= 10) break;
           const cleanArg = arg.replace(/\/\/[^\n]*/g, "").trim();
           if (!cleanArg) continue;
           const exactConst = consts.get(cleanArg);
@@ -550,7 +549,6 @@ export function parseStrudelCode(code: string): ParsedStrudelMeta {
       const openIdx = tailSrc.indexOf("(");
       const args = extractBalancedCallArgs(tailSrc, openIdx);
       for (const arg of args) {
-        if (stems.length >= 10) break;
         const cleanArg = arg.replace(/\/\/[^\n]*/g, "").trim();
         if (!cleanArg) continue;
         // Handle simple identifier (`bass`) or method-chained identifier (`bass.gain(0.8)`)
@@ -579,7 +577,6 @@ export function parseStrudelCode(code: string): ParsedStrudelMeta {
   // Strategy 3: Top-level `const` bindings that directly define playable voices (`.s()` or `.bank()`)
   if (stems.length === 0) {
     for (const def of consts.values()) {
-      if (stems.length >= 8) break;
       if (/\.s\s*\(|\.bank\s*\(/.test(def.body)) {
         const label =
           def.comment && !/,|&/.test(def.comment)

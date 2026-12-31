@@ -28,10 +28,12 @@ export interface TakeVersion {
   thought: string;
   stems: StemTrack[];
   code: string;
-  altCode?: string;
+  finishReason?: string;
   audioUrl?: string;
   mixPeaks?: number[];
   cycles?: number;
+  bpm?: number;
+  durationSec?: number;
   ttftMs?: number;
   totalMs?: number;
   decodeTokPerSec?: number;
@@ -111,7 +113,6 @@ export interface ComposeRequestPayload {
   modality: Modality;
   prompt: string;
   thinkingMode: ThinkingMode;
-  numCandidates?: number;
   imageBase64?: string;
   videoFramesBase64?: string[];
   videoDurationSec?: number;
@@ -126,7 +127,7 @@ export interface ComposeStreamEvent {
   delta?: string;
   thinking?: string;
   code?: string;
-  altCode?: string;
+  finishReason?: string;
   ttftMs?: number;
   totalMs?: number;
   decodeTokPerSec?: number;

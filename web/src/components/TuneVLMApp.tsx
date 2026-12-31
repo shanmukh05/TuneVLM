@@ -54,6 +54,7 @@ export function TuneVLMApp() {
   const [renderState, setRenderState] = useState<"idle" | "rendering" | "ready" | "error">("idle");
   const [renderError, setRenderError] = useState<string | null>(null);
   const renderedAudioRef = useRef<HTMLAudioElement | null>(null);
+  const stemsAbortRef = useRef<AbortController | null>(null);
 
   // Media preview URLs for local uploads
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
@@ -68,7 +69,6 @@ export function TuneVLMApp() {
   const [playTime, setPlayTime] = useState(0);
   const playTimeRef = useRef(0);
   const stepIdxRef = useRef(-1);
-  const fetchedStemsRef = useRef<Set<string>>(new Set());
 
   // Waiting / SSE inference state
   const [waiting, setWaiting] = useState(false);
@@ -85,8 +85,13 @@ export function TuneVLMApp() {
   // Follow-up refine input
   const [refineText, setRefineText] = useState("");
 
-  const session = sessions[mode];
-  const take = session.takes[Math.min(takeIdx, session.takes.length - 1)];
+  const current = sessions[mode];
+  const take = current.takes[Math.min(takeIdx, current.takes.length - 1)];
+  const session = {
+    ...current,
+    bpm: take.bpm ?? current.bpm,
+    duration: take.durationSec ?? current.duration,
+  };
 
   // Check backend health (/tunevlm/api/health) and optional ?tab=judge deep link
   useEffect(() => {
@@ -134,25 +139,38 @@ export function TuneVLMApp() {
     el.muted = mode === "video" && abSilent;
     el.loop = loop;
     if (playing && screen === "studio" && !waiting) {
+      let cancelled = false;
       const tryPlay = () => {
-        if (Math.abs(el.currentTime - playTimeRef.current) > 0.35 && Number.isFinite(el.duration)) {
+        if (playTimeRef.current >= session.duration - 0.001) playTimeRef.current = 0;
+        if (Math.abs(el.currentTime - playTimeRef.current) > 0.025 && Number.isFinite(el.duration)) {
           el.currentTime = Math.min(playTimeRef.current, Math.max(0, el.duration - 0.05));
         }
-        void el.play().catch(() => {});
+        void el.play().catch((error) => {
+          if (cancelled || error.name === "AbortError") return;
+          setPlaying(false);
+          setRenderState("error");
+          setRenderError("Cannot play this track. Retry the render.");
+        });
       };
       if (el.readyState >= 1) {
         tryPlay();
       } else {
         el.addEventListener("loadedmetadata", tryPlay, { once: true });
       }
+      return () => {
+        cancelled = true;
+        el.removeEventListener("loadedmetadata", tryPlay);
+        el.pause();
+      };
     } else {
       el.pause();
     }
-  }, [playing, screen, waiting, activeAudioUrl, mode, abSilent, loop]);
+  }, [playing, screen, waiting, activeAudioUrl, mode, abSilent, loop, session.duration]);
 
   // Playback animation frame loop
   useEffect(() => {
     if (!playing || screen !== "studio" || waiting) return;
+    if (!useRenderedAudio && localRenderEnabled) return;
     let rafId = 0;
     let last = performance.now();
     stepIdxRef.current = -1;
@@ -162,8 +180,8 @@ export function TuneVLMApp() {
       last = now;
       const el = renderedAudioRef.current;
       let next: number;
-      if (useRenderedAudio && el && !el.paused && Number.isFinite(el.currentTime)) {
-        next = el.currentTime;
+      if (useRenderedAudio && el) {
+        next = el.readyState >= 1 ? el.currentTime : playTimeRef.current;
         if (!loop && el.ended) {
           playTimeRef.current = session.duration;
           setPlayTime(session.duration);
@@ -225,6 +243,7 @@ export function TuneVLMApp() {
     take.stems,
     activeStem,
     useRenderedAudio,
+    localRenderEnabled,
     candIdx,
     mode,
     abSilent,
@@ -252,6 +271,8 @@ export function TuneVLMApp() {
   const stopWaiting = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    stemsAbortRef.current?.abort();
+    stemsAbortRef.current = null;
     setWaiting(false);
   }, []);
 
@@ -280,11 +301,12 @@ export function TuneVLMApp() {
       targetTakeId: string,
       code: string,
       seconds: number,
+      refresh = false,
     ) => {
       if (!code.trim()) return;
-      const reqKey = `${targetMode}:${targetTakeId}:${code.slice(0, 64)}:${code.length}`;
-      if (fetchedStemsRef.current.has(reqKey)) return;
-      fetchedStemsRef.current.add(reqKey);
+      stemsAbortRef.current?.abort();
+      const stemsController = new AbortController();
+      stemsAbortRef.current = stemsController;
 
       setRenderState("rendering");
       setRenderError(null);
@@ -292,17 +314,15 @@ export function TuneVLMApp() {
         const resp = await fetch(withBasePath("/api/stems"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, seconds }),
+          body: JSON.stringify({ code, seconds, refresh }),
+          signal: stemsController.signal,
         });
+        if (stemsController.signal.aborted) return;
         if (!resp.ok) {
           const errJson = (await resp.json().catch(() => null)) as {
             available?: boolean;
             error?: string;
           } | null;
-          if (resp.status === 501 || errJson?.available === false) {
-            setRenderState("idle");
-            return;
-          }
           throw new Error(
             errJson?.error || `Audio stem render failed (HTTP ${resp.status})`,
           );
@@ -322,7 +342,11 @@ export function TuneVLMApp() {
           }>;
         };
 
-        const realStems = (manifest.stems ?? []).map((st, idx) => {
+        if (!manifest.mix?.audioUrl || !manifest.mix.peaks?.length ||
+            !manifest.stems?.length || manifest.stems.some(st => !st.audioUrl || !st.peaks?.length)) {
+          throw new Error("Incomplete stem render. Please retry.");
+        }
+        const realStems = manifest.stems.map((st, idx) => {
           const pal = STEM_PALETTE[idx % STEM_PALETTE.length];
           return {
             id: st.id,
@@ -342,8 +366,16 @@ export function TuneVLMApp() {
           };
         });
 
+        if (stemsController.signal.aborted) return;
+
+        if (refresh) renderedAudioRef.current?.load();
+        setActiveTrackId("mix");
         setSessions((all) => {
           const prev = all[targetMode];
+          const matchesTake = prev.takes.some(
+            (t) => t.id === targetTakeId && t.code === code,
+          );
+          if (!matchesTake) return all;
           return {
             ...all,
             [targetMode]: {
@@ -351,16 +383,18 @@ export function TuneVLMApp() {
               bpm: manifest.bpm ?? prev.bpm,
               duration:
                 manifest.durationSec && manifest.durationSec > 4
-                  ? Number(manifest.durationSec.toFixed(1))
+                  ? manifest.durationSec
                   : prev.duration,
               takes: prev.takes.map((t) =>
-                t.id === targetTakeId
+                t.id === targetTakeId && t.code === code
                   ? {
                       ...t,
                       audioUrl: manifest.mix?.audioUrl ?? t.audioUrl,
                       mixPeaks: manifest.mix?.peaks ?? t.mixPeaks,
                       cycles: manifest.cycles ?? t.cycles,
-                      stems: realStems.length > 0 ? realStems : t.stems,
+                      bpm: manifest.bpm,
+                      durationSec: manifest.durationSec,
+                      stems: realStems,
                     }
                   : t,
               ),
@@ -370,7 +404,9 @@ export function TuneVLMApp() {
         setRenderState("ready");
         setRenderError(null);
       } catch (err) {
-        fetchedStemsRef.current.delete(reqKey);
+        if (stemsController.signal.aborted) return;
+        if ((err as Error)?.name === "AbortError") return;
+        setPlaying(false);
         setRenderState("error");
         setRenderError(
           err instanceof Error
@@ -385,8 +421,10 @@ export function TuneVLMApp() {
   // Automatically render real Superdough per-stem WAVs & waveforms whenever Studio opens a take
   useEffect(() => {
     if (screen !== "studio" || waiting || !localRenderEnabled) return;
-    if (!take.code.trim() || take.mixPeaks) return;
-    void renderTakeAudio(mode, take.id, take.code, session.duration);
+    if (take.code.trim() && !take.mixPeaks) {
+      void renderTakeAudio(mode, take.id, take.code, session.duration);
+    }
+    return () => stemsAbortRef.current?.abort();
   }, [
     screen,
     waiting,
@@ -490,7 +528,6 @@ export function TuneVLMApp() {
         modality: targetMode,
         prompt: resolvedPrompt,
         thinkingMode: "deep",
-        numCandidates: 1,
         imageBase64: attachment?.imageBase64,
         videoFramesBase64: attachment?.framesBase64,
         videoDurationSec:
@@ -512,7 +549,7 @@ export function TuneVLMApp() {
         finalThinking: string,
         finalCode: string,
         meta?: {
-          altCode?: string;
+          finishReason?: string;
           ttftMs?: number;
           totalMs?: number;
           decodeTokPerSec?: number;
@@ -537,11 +574,13 @@ export function TuneVLMApp() {
               stems:
                 parsed && parsed.stems.length > 0
                   ? parsed.stems
-                  : prev.takes[0].stems,
-              altCode: meta?.altCode,
+                  : [],
+              finishReason: meta?.finishReason,
               audioUrl: undefined,
               mixPeaks: undefined,
               cycles: undefined,
+              bpm: parsed?.bpm,
+              durationSec: undefined,
               ttftMs: meta?.ttftMs,
               totalMs: meta?.totalMs,
               decodeTokPerSec: meta?.decodeTokPerSec,
@@ -596,7 +635,7 @@ export function TuneVLMApp() {
                     peaks: undefined,
                   })),
             code: finalCode || baseTake.code,
-            altCode: meta?.altCode,
+            finishReason: meta?.finishReason,
             audioUrl: undefined,
             mixPeaks: undefined,
             cycles: undefined,
@@ -663,7 +702,7 @@ export function TuneVLMApp() {
         let finalCode = "";
         let firstTokenMs: number | null = null;
         let doneMeta: {
-          altCode?: string;
+          finishReason?: string;
           ttftMs?: number;
           totalMs?: number;
           decodeTokPerSec?: number;
@@ -712,7 +751,7 @@ export function TuneVLMApp() {
               if (evt.code) finalCode = evt.code;
               if (evt.decodeTokPerSec) setWaitTokPerSec(evt.decodeTokPerSec);
               doneMeta = {
-                altCode: evt.altCode,
+                finishReason: evt.finishReason,
                 ttftMs: evt.ttftMs,
                 totalMs: evt.totalMs,
                 decodeTokPerSec: evt.decodeTokPerSec,
@@ -951,7 +990,10 @@ export function TuneVLMApp() {
               <div className="flex min-w-0 items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
                 <span className="truncate">
-                  {composeError || `Strudel render error: ${renderError}`}
+                  {composeError ||
+                    (take.finishReason === "length"
+                      ? `Generation hit the token limit before finishing (${renderError}) — click Auto-Fix to complete it.`
+                      : `Strudel render error: ${renderError}`)}
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -961,7 +1003,7 @@ export function TuneVLMApp() {
                       type="button"
                       onClick={() => {
                         setRenderError(null);
-                        void renderTakeAudio(mode, take.id, take.code, session.duration);
+                        void renderTakeAudio(mode, take.id, take.code, session.duration, true);
                       }}
                       className="rounded-lg border border-red-400/40 bg-red-500/15 px-2.5 py-1 font-semibold text-red-100 hover:bg-red-500/30"
                     >
@@ -1004,6 +1046,12 @@ export function TuneVLMApp() {
             ref={renderedAudioRef}
             src={activeAudioUrl}
             preload="auto"
+            onError={() => {
+              if (!activeAudioUrl) return;
+              setPlaying(false);
+              setRenderState("error");
+              setRenderError("This audio file could not be loaded. Retry the render.");
+            }}
             className="hidden"
           />
 

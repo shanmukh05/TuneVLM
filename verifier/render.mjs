@@ -5,7 +5,18 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as webAudio from 'node-web-audio-api';
 
-const SAMPLE_RATE = 48000;
+const SAMPLE_RATE = (() => {
+  const n = Number(process.env.STRUDEL_SAMPLE_RATE);
+  return Number.isFinite(n) && n >= 16000 && n <= 48000 ? Math.round(n) : 48000;
+})();
+const FAST_FX = process.env.STRUDEL_FAST_FX === '1';
+const SLOW_WORKLET_FX_KEYS = [
+  'phaserrate', 'phaserdepth', 'phasercenter', 'phasersweep',
+  'crush', 'coarse', 'shape', 'shapevol',
+  'distort', 'distortvol', 'distorttype',
+  'tremolo', 'tremolosync', 'tremolodepth', 'tremoloshape', 'tremoloskew', 'tremolophase',
+  'vib', 'vibmod', 'stretch',
+];
 const RAW = 'https://raw.githubusercontent.com/';
 const DOUGH = `${RAW}felixroos/dough-samples/9eacfc86ec4393e68a463ff52b01c19cfaa77f38/`;
 const DRUMS = `${RAW}ritchse/tidal-drum-machines/6577395a4d05031728ced2ec3e5637fa89d8be48/machines/`;
@@ -31,16 +42,29 @@ async function fetchAsset(url, directory, fetchRemote) {
   const filename = createHash('sha256').update(url).digest('hex');
   const path = join(directory, filename);
   try {
-    return await readFile(path);
+    const data = await readFile(path);
+    if (data.length) return data;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  const response = await fetchRemote(url, {
-    redirect: 'error',
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!response.ok) throw new Error(`Strudel audio asset returned HTTP ${response.status}: ${url}`);
-  const data = Buffer.from(await response.arrayBuffer());
+  let data;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let response;
+    try {
+      response = await fetchRemote(url, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!response.ok) throw new Error(`Strudel audio asset returned HTTP ${response.status}: ${url}`);
+      data = Buffer.from(await response.arrayBuffer());
+      if (!data.length) throw new Error(`Empty Strudel audio asset: ${url}`);
+      break;
+    } catch (error) {
+      const status = response?.status;
+      if (attempt || (status >= 400 && status < 500 && status !== 429 && status !== 408)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
   await writeFile(`${path}.${process.pid}.tmp`, data);
   await rename(`${path}.${process.pid}.tmp`, path);
   return data;
@@ -82,7 +106,7 @@ async function registerAssets(audio, events) {
   const names = new Set(
     events.map(({ value }) => {
       const sound = value.s ?? 'triangle';
-      return value.bank ? `${value.bank}_${sound}` : sound;
+      return value.bank ? `${value.bank}_${sound}` : String(sound);
     })
   );
   const samples = async (url, base) => {
@@ -99,8 +123,10 @@ async function registerAssets(audio, events) {
     );
     setSoundfontUrl(FONTS);
     registerSoundfonts();
+    const missingFont = stillMissing().find(name => name.startsWith('gm_'));
+    if (missingFont) throw new Error(`Unknown GM instrument: ${missingFont}`);
   }
-  if (stillMissing().some((name) => name.includes('_'))) {
+  if (stillMissing().some((name) => name.includes('_') && !name.startsWith('wt_'))) {
     await samples(`${DOUGH}tidal-drum-machines.json`, DRUMS);
   }
   if (stillMissing().some((name) => name.startsWith('wt_'))) {
@@ -122,6 +148,7 @@ async function registerAssets(audio, events) {
   if (stillMissing().length) {
     await samples(`${DIRT}strudel.json`, DIRT);
   }
+  if (stillMissing().length) throw new Error(`Unknown sound: ${stillMissing().join(', ')}`);
 }
 
 function encodeWavWithStats(audio) {
@@ -204,6 +231,7 @@ function encodeWavWithStats(audio) {
   const stats = {
     sample_rate: SAMPLE_RATE,
     duration_sec: Number((frames / SAMPLE_RATE).toFixed(3)),
+    bus_scale: Number(busScale.toFixed(6)),
     rms_dbfs: Number((20 * Math.log10(Math.max(rms, 1e-8))).toFixed(2)),
     peak_dbfs: Number((20 * Math.log10(Math.max(peak, 1e-8))).toFixed(2)),
     raw_peak_dbfs: Number((20 * Math.log10(Math.max(rawPeak, 1e-8))).toFixed(2)),
@@ -221,7 +249,7 @@ async function readStdin() {
 
 async function main() {
   const [output, cache] = process.argv.slice(2);
-  const { cpm, seconds, events } = JSON.parse(await readStdin());
+  const { cpm, seconds, events, rawStereo } = JSON.parse(await readStdin());
   const cps = cpm / 60;
   const onsets = events.filter((event) => event.onset && event.begin >= 0 && event.begin < seconds * cps);
   onsets.sort((a, b) => a.begin - b.begin);
@@ -230,11 +258,25 @@ async function main() {
   await mkdir(cache, { recursive: true });
   cacheAssets(cache);
   Object.assign(globalThis, webAudio);
-  const context = new webAudio.OfflineAudioContext(2, Math.round(seconds * SAMPLE_RATE), SAMPLE_RATE);
+  const frames = Math.round(seconds * SAMPLE_RATE);
+  // Skip complete silent render quanta before late entries. Stretch requires
+  // 40ms of pre-roll to schedule the first phase-vocoder event at time zero.
+  const preroll = rawStereo && onsets.some(e => e.value.stretch != null) ? Math.ceil(0.04 * SAMPLE_RATE) : 0;
+  const prefix = rawStereo ? Math.floor(onsets[0].begin / cps * SAMPLE_RATE / 128) * 128 : 0;
+  const context = new webAudio.OfflineAudioContext(2, frames - prefix + preroll, SAMPLE_RATE);
   const nativeDecode = context.decodeAudioData.bind(context);
+  const decoded = new Map();
+  let decodeFailure;
   context.decodeAudioData = (arrayBuffer, onSuccess, onError) => {
+    // Soundfont pitches often share a sample zone.
+    const key = createHash('sha256').update(new Uint8Array(arrayBuffer)).digest('hex');
+    if (decoded.has(key)) {
+      const pending = decoded.get(key);
+      if (onSuccess) pending.then(onSuccess, onError);
+      return pending;
+    }
     const copy = arrayBuffer.slice(0);
-    const p = nativeDecode(arrayBuffer).catch(async () => {
+    const p = nativeDecode(arrayBuffer).catch(async (error) => {
       try {
         const wavBuf = execFileSync(
           'ffmpeg',
@@ -246,10 +288,12 @@ async function main() {
           return await nativeDecode(ab);
         }
       } catch {
-        // Ignore ffmpeg fallback error and return minimal silent buffer if zone is genuinely empty
+        // The GM loader only supplies a success callback. Settle it, then fail the render.
       }
+      decodeFailure = error;
       return context.createBuffer(1, 128, SAMPLE_RATE);
     });
+    decoded.set(key, p);
     if (typeof onSuccess === 'function') {
       p.then(onSuccess, onError);
     }
@@ -268,27 +312,77 @@ async function main() {
     }
   };
   const audio = await import('superdough');
-  await initWorklets(context, audio, onsets.length);
+  const needsWorklets = !rawStereo || onsets.some(({ value }) =>
+    value.ftype === 'ladder' || value.djf != null ||
+    !/^(gm_|piano$|bd$|sd$|hh$|oh$|cr$|rd$|cp$|rim$)/.test(value.s) ||
+    SLOW_WORKLET_FX_KEYS.some(k => value[k] != null)
+  );
+  if (needsWorklets) await initWorklets(context, audio, onsets.length);
+  else await audio.initAudio({ disableWorklets: true, maxPolyphony: Math.max(64, onsets.length) });
   await registerAssets(audio, onsets);
+  // Preload the unique GM pitches in bounded batches, then schedule events
+  // chronologically so sample decoding cannot reorder effect automation.
+  if (rawStereo && String(onsets[0].value.s).startsWith('gm_')) {
+    const { getFontPitch } = await import('@strudel/soundfonts/fontloader.mjs');
+    const { getSoundIndex, noteToMidi, freqToMidi } = await import('@strudel/core');
+    const pitches = new Map();
+    for (const { value } of onsets) {
+      const fonts = audio.getSound(value.s)?.data?.fonts;
+      if (!fonts) continue;
+      const font = fonts[getSoundIndex(value.n, fonts.length)];
+      const note = value.note ?? 'c3';
+      const pitch = value.freq ? freqToMidi(value.freq) : typeof note === 'string' ? noteToMidi(note) : note;
+      pitches.set(`${font}:${pitch}`, { font, pitch });
+    }
+    const entries = [...pitches.values()];
+    for (let i = 0; i < entries.length; i += 6) {
+      await Promise.all(entries.slice(i, i + 6).map(async ({ font, pitch }) => {
+        try {
+          await getFontPitch(font, pitch, context);
+        } catch (error) {
+          throw new Error(`MIDI pitch ${pitch}: ${error.message}`);
+        }
+      }));
+    }
+  }
   globalThis.window = {};
-  const SCHEDULE_OFFSET_SEC = 0.02;
-  for (const { value, begin, end } of onsets) {
+  const offsetSec = rawStereo ? (preroll - prefix) / SAMPLE_RATE : 0.02;
+  for (const { value: rawValue, begin, end } of onsets) {
+    let value = rawValue;
+    if (FAST_FX && value && typeof value === 'object') {
+      value = { ...rawValue };
+      for (const k of SLOW_WORKLET_FX_KEYS) delete value[k];
+      if (value.ftype === 'ladder') value.ftype = '12db';
+    }
     const sound = [value.bank, value.s ?? 'triangle'].filter(Boolean).join('_');
-    const tSec = begin / cps + SCHEDULE_OFFSET_SEC;
+    const tSec = Math.max(preroll / SAMPLE_RATE, begin / cps + offsetSec);
     try {
       await audio.superdough(value, tSec, (end - begin) / cps, cps, begin);
     } catch (error) {
-      if (String(error?.message || '').includes('no soundfont zone found')) {
-        // Out-of-range GM soundfont pitch (e.g. e2 on steel guitar): skip single note instead of failing whole track
-        continue;
-      }
       throw new Error(
         `At ${(begin / cps).toFixed(3)}s, ${sound} note ${value.note ?? '(none)'}: ${error.message}`
       );
     }
   }
   await Promise.all(preparations);
+  if (decodeFailure) throw new Error(`Audio sample decode failed: ${decodeFailure.message}`);
   const rendered = await context.startRendering();
+  if (rawStereo) {
+    const pcm = new Float32Array(frames * 2);
+    const left = rendered.getChannelData(0);
+    const right = rendered.getChannelData(1);
+    let peak = 0;
+    for (let i = preroll; i < left.length; i++) {
+      const index = 2 * (i - preroll + prefix);
+      pcm[index] = left[i];
+      pcm[index + 1] = right[i];
+      peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
+    }
+    if (!Number.isFinite(peak)) throw new Error('Non-finite stem audio');
+    if (peak < 1 / 32767) throw new Error('Strudel rendered silence');
+    await writeFile(output, Buffer.from(pcm.buffer));
+    return;
+  }
   const { wav, stats } = encodeWavWithStats(rendered);
   await writeFile(output, wav);
   process.stdout.write(JSON.stringify({ ok: true, ...stats }) + '\n');

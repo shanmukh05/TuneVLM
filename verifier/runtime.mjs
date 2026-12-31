@@ -25,6 +25,8 @@ function serializeEvent(hap) {
     onset: hap.hasOnset(),
     value: hap.value,
   };
+  const index = hap.context?.tuneStemIndex;
+  if (Number.isInteger(index)) result.stemIndex = index;
   finite(result);
   if (Object.hasOwn(result.value, 'gain')) {
     const gain = Number(result.value.gain);
@@ -49,7 +51,7 @@ function validateRequest(request) {
   }
 }
 
-async function prepareEngine() {
+async function prepareEngine(preview) {
   const core = await import('@strudel/core');
   const mini = await import('@strudel/mini');
   const tonal = await import('@strudel/tonal');
@@ -59,6 +61,13 @@ async function prepareEngine() {
     setcpm: (v) => { cpm = Number(v); return core.silence; },
     setcps: (v) => { cpm = Number(v) * 60; return core.silence; },
   };
+  if (preview) {
+    // Tag after argument expansion, so spread and array patterns retain
+    // Strudel's native stack semantics and independent source identities.
+    scope.tuneStemStack = (...voices) => core.stack(...voices.map((voice, index) =>
+      core.stack(voice).withContext(ctx => ({ ...ctx, tuneStemIndex: index }))
+    ));
+  }
   scope.setCpm = scope.setcpm;
   scope.setCps = scope.setcps;
   const visualNoops = [
@@ -116,6 +125,27 @@ function collectSounds(events) {
   return [...sounds].sort();
 }
 
+// Tag independent voices before querying, preserving the single seeded evaluation
+// and any controls applied to the whole stack. REPL tracks normalize to stack().
+function tagVoices(code) {
+  const ast = parseCode(code);
+  const declarations = new Map();
+  for (const stmt of ast.body) {
+    for (const item of stmt.declarations ?? []) declarations.set(item.id.name, item.init);
+  }
+  let node = ast.body.at(-1).expression;
+  const seen = new Set();
+  while (node && !seen.has(node)) {
+    seen.add(node);
+    if (node.type === 'Identifier') node = declarations.get(node.name);
+    else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+      node = node.callee.object;
+    } else break;
+  }
+  if (node?.callee?.name !== 'stack') return code;
+  return code.slice(0, node.callee.start) + 'tuneStemStack' + code.slice(node.callee.end);
+}
+
 async function execute(request) {
   validateRequest(request);
   const { code } = request;
@@ -123,19 +153,27 @@ async function execute(request) {
   if (request.operation !== 'verify') throw new Error('Unknown operation');
   const normalized = normalize(code);
   const arrCycles = arrangementCycles(normalized);
-  const cycles = Math.min(128, Math.max(request.cycles ?? 16, arrCycles));
+  const preview = request.preview_seconds;
+  if (preview !== undefined && (!Number.isFinite(preview) || preview <= 0 || preview > 35)) {
+    throw new Error('Invalid preview duration');
+  }
   stage = 'runtime_setup';
-  const engine = await prepareEngine();
+  const engine = await prepareEngine(preview);
   stage = 'evaluate';
-  const result = await engine.evaluate(normalized);
+  const result = await engine.evaluate(preview ? tagVoices(normalized) : normalized);
   validatePattern(result.pattern, engine.tempo());
   stage = 'query_arc';
+  const cpm = engine.tempo() ?? (preview ? 30 : null);
+  const cycles = preview
+    ? Math.ceil(preview * cpm / 60)
+    : Math.min(128, Math.max(request.cycles ?? 16, arrCycles));
+  if (cycles > 128) throw new Error('Preview exceeds the 128-cycle limit');
   const events = queryEvents(result.pattern, cycles, request.max_events ?? 30000);
   return {
     valid: true,
     normalized_code: normalized,
     events,
-    cpm: engine.tempo(),
+    cpm,
     methods: methods(parseCode(normalized)),
     sounds: collectSounds(events),
     cycles,

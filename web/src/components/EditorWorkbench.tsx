@@ -204,7 +204,7 @@ export function EditorWorkbench({
     Math.max(0, (playTime / Math.max(session.duration, 0.1)) * 100),
   );
   const liveCode = take.code;
-  const cycles = Math.max(8, Math.min(32, take.cycles ?? 16));
+  const cycles = Math.max(1, (session.duration * session.bpm) / 240);
   const stepPct = `${100 / cycles}%`;
   const stemPlaying = playing && activeTrackId !== "mix";
   const mixPlaying = playing && activeTrackId === "mix";
@@ -284,25 +284,6 @@ export function EditorWorkbench({
             <GitCompare className="h-3.5 w-3.5" />
             <span>Diff</span>
           </button>
-
-          {take.altCode && (
-            <div className="flex items-center gap-0.5 rounded-xl border border-[var(--line)] bg-[var(--panel-recessed)] p-0.5">
-              {[0, 1].map((idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => onSelectCand(idx)}
-                  className={`rounded-lg px-2 py-1 text-xs font-semibold transition-colors ${
-                    candIdx === idx
-                      ? "border border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] shadow-2xs"
-                      : "text-[var(--muted)] hover:text-[var(--ink)]"
-                  }`}
-                >
-                  Draft {idx + 1}
-                </button>
-              ))}
-            </div>
-          )}
 
           {renderState === "rendering" && (
             <span className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1 font-mono text-[11px] text-[var(--muted)]">
@@ -540,8 +521,11 @@ export function EditorWorkbench({
             {session.bpm} BPM
           </span>
           <span className="hidden rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2.5 py-1 sm:inline-block">
-            {take.cycles ?? 16} cycles · {take.stems.length}{" "}
-            {take.stems.length === 1 ? "stem" : "stems"}
+            {take.mixPeaks
+              ? `${take.cycles ?? 16} cycles · ${take.stems.length} ${take.stems.length === 1 ? "stem" : "stems"}`
+              : renderState === "rendering"
+                ? "Separating stems…"
+                : `${take.cycles ?? 16} cycles`}
           </span>
         </div>
       </div>
@@ -682,7 +666,28 @@ export function EditorWorkbench({
 
               {/* Scrollable Individual Stem Lanes (keeps Full mix + Ruler pinned on top) */}
               <div className="relative max-h-[280px] overflow-y-auto">
-                {take.stems.map((stem) => {
+                {!take.mixPeaks && renderState === "rendering" ? (
+                  Array.from({ length: 4 }).map((_, idx) => (
+                    <div
+                      key={`skeleton-${idx}`}
+                      className="grid grid-cols-[156px_minmax(0,1fr)] border-b border-[var(--line)] last:border-b-0 sm:grid-cols-[190px_minmax(0,1fr)]"
+                    >
+                      <div className="flex items-center gap-2 bg-[#141411] px-3 py-2.5">
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--line-strong)] animate-pulse" />
+                        <span className="h-2.5 w-24 rounded bg-[var(--panel-recessed)] animate-pulse" />
+                      </div>
+                      <div
+                        className="relative flex h-11 items-center border-l border-[var(--line)] px-3"
+                        style={{
+                          backgroundImage: `repeating-linear-gradient(to right, rgba(240, 237, 230, 0.05) 0 1px, transparent 1px ${stepPct})`,
+                        }}
+                      >
+                        <div className="h-1.5 w-full rounded-full bg-[var(--panel-recessed)]/70 animate-pulse" />
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  take.stems.map((stem) => {
                   const isThisPlaying = playing && activeTrackId === stem.id;
                   const dimmed = stemPlaying && !isThisPlaying;
                   return (
@@ -744,17 +749,22 @@ export function EditorWorkbench({
                           cuts={videoCutTimes}
                           duration={session.duration}
                         />
-                        {!stem.peaks && (
+                        {!stem.peaks ? (
                           <span className="pointer-events-none absolute inset-0 flex items-center px-3 font-mono text-[10px] text-[var(--muted)]">
                             {renderState === "error"
                               ? "Waveform unavailable"
                               : "Rendering waveform…"}
                           </span>
-                        )}
+                        ) : stem.peaks.every((p) => p === 0) ? (
+                          <span className="pointer-events-none absolute inset-0 flex items-center px-3 font-mono text-[10px] text-[var(--muted)]">
+                            Silent in preview window
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                   );
-                })}
+                })
+                )}
               </div>
 
               {/* Vertical Arrangement Section Separation Lines across Full Mix + All Stems */}
@@ -824,10 +834,22 @@ export function EditorWorkbench({
                     ? diffRows.title
                     : `strudel.js · ${take.id}${candIdx === 1 ? " (Draft 2)" : ""}`}
                 </span>
-                <span className="inline-flex items-center gap-1 rounded border border-[#324a38] bg-[#162119] px-1.5 py-0.5 font-mono text-[11px] text-[#7bc292]">
-                  <Check className="h-3 w-3" />
-                  <span>AST OK</span>
-                </span>
+                {renderState === "error" ? (
+                  <span className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-red-500/10 px-1.5 py-0.5 font-mono text-[11px] text-red-300">
+                    <X className="h-3 w-3" />
+                    <span>AST Error</span>
+                  </span>
+                ) : renderState === "rendering" ? (
+                  <span className="inline-flex items-center gap-1 rounded border border-[var(--line)] bg-[var(--panel)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--muted)]">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span>Checking…</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded border border-[#324a38] bg-[#162119] px-1.5 py-0.5 font-mono text-[11px] text-[#7bc292]">
+                    <Check className="h-3 w-3" />
+                    <span>AST OK</span>
+                  </span>
+                )}
               </div>
 
               <button

@@ -265,6 +265,7 @@ export function ModalitySourceStage({
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = "";
                       if (f) onReplaceVideo(f);
                     }}
                   />
@@ -476,6 +477,7 @@ export function ModalitySourceStage({
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.target.value = "";
                     if (f) onReplaceImage(f);
                   }}
                 />

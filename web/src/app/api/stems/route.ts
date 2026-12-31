@@ -1,14 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import { withBasePath } from "@/lib/config";
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
+export const maxDuration = 180;
 
 const REPO_ROOT = path.resolve(process.cwd(), "..");
 const RENDER_STEMS_SCRIPT = path.join(REPO_ROOT, "verifier", "render-stems.mjs");
@@ -58,7 +58,7 @@ function runRenderStems(
       [RENDER_STEMS_SCRIPT, outDir, ASSET_CACHE_DIR],
       {
         cwd: REPO_ROOT,
-        timeout: 115_000,
+        timeout: 160_000,
         maxBuffer: 32 * 1024 * 1024,
       },
       (err, stdout, stderr) => {
@@ -95,15 +95,19 @@ function runRenderStems(
           .filter(Boolean);
         for (let i = lines.length - 1; i >= 0; i--) {
           if (lines[i].startsWith("{")) {
-            resolve(JSON.parse(lines[i]) as RawManifest);
+            try {
+              resolve(JSON.parse(lines[i]) as RawManifest);
+            } catch {
+              reject(new Error("Invalid stem manifest JSON."));
+            }
             return;
           }
         }
         reject(new Error("Missing stem manifest JSON from renderer."));
       },
     );
-    child.stdin?.write(payload);
-    child.stdin?.end();
+    child.stdin?.on("error", () => {}); // execFile reports early exit
+    child.stdin?.end(payload);
   });
 }
 
@@ -152,7 +156,7 @@ export async function POST(req: NextRequest) {
           "Modal-Key": modalCfg.key,
           "Modal-Secret": modalCfg.secret,
         },
-        body: JSON.stringify({ code, seconds }),
+        body: JSON.stringify({ code, seconds, refresh: body.refresh === true }),
         signal: req.signal,
         redirect: "error",
       });
@@ -191,7 +195,7 @@ export async function POST(req: NextRequest) {
   }
 
   const hash = createHash("sha256")
-    .update(`v1::${seconds.toFixed(1)}::${code}`)
+    .update(`v3::${seconds.toFixed(3)}::${code}`)
     .digest("hex")
     .slice(0, 24);
   const outDir = path.join(STEMS_CACHE_ROOT, hash);
@@ -199,13 +203,21 @@ export async function POST(req: NextRequest) {
 
   try {
     await mkdir(STEMS_CACHE_ROOT, { recursive: true });
-    if (existsSync(manifestPath)) {
-      const cached = JSON.parse(
-        await readFile(manifestPath, "utf8"),
-      ) as RawManifest;
-      return Response.json(attachUrls(hash, cached), {
-        headers: { "X-Strudel-Cache": "hit" },
-      });
+    if (body.refresh !== true && existsSync(manifestPath)) {
+      try {
+        const cached = JSON.parse(await readFile(manifestPath, "utf8")) as RawManifest;
+        const tracks = [cached.mix, ...cached.stems];
+        const sizes = await Promise.all(tracks.map(async ({ file }) =>
+          file ? (await stat(path.join(outDir, file))).size : 0,
+        ));
+        if (cached.ok && cached.stems.length && sizes.every(n => n > 44 && n === sizes[0])) {
+          return Response.json(attachUrls(hash, cached), {
+            headers: { "X-Strudel-Cache": "hit" },
+          });
+        }
+      } catch {
+        // Missing audio or interrupted cache writes are repaired by rendering below.
+      }
     }
 
     let job = inflight.get(hash);

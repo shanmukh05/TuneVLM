@@ -81,7 +81,6 @@ class ComposeRequest(BaseModel):
     modality: Literal["text", "image", "video"] = "text"
     prompt: str = Field(default="", max_length=2000)
     enable_thinking: bool = True
-    num_candidates: int = Field(default=1, ge=1, le=2)
     image_jpeg_b64: str | None = None
     frames_jpeg_b64: list[str] | None = None
     video_duration_sec: float | None = None
@@ -90,6 +89,7 @@ class ComposeRequest(BaseModel):
 
 
 class StemsRequest(BaseModel):
+    refresh: bool = False
     code: str = Field(min_length=1, max_length=64000)
     seconds: float = Field(default=28.0, ge=8.0, le=35.0)
 
@@ -174,7 +174,7 @@ _STEM_FILE_RE = re.compile(r"^(?:mix|stem_\d{1,2})\.(?:mp3|wav)$")
 
 
 def _stems_cache_hash(code: str, seconds: float) -> str:
-    key = f"v1::{seconds:.1f}::{code.strip()}"
+    key = f"v3::{seconds:.3f}::{code.strip()}"
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
 
 
@@ -388,9 +388,9 @@ class TuneVLMComposer:
 
         req = ComposeRequest.model_validate(payload)
         vllm_req = _build_vllm_request(req, self.processor)
-        temp = config.temperature if (config.temperature > 0 or req.num_candidates > 1) else 0.0
+        temp = config.temperature if config.temperature > 0 else 0.0
         params = SamplingParams(
-            n=req.num_candidates,
+            n=1,
             temperature=temp,
             top_p=config.top_p if temp > 0 else 1.0,
             top_k=config.top_k if temp > 0 else -1,
@@ -407,18 +407,17 @@ class TuneVLMComposer:
                 ttft_s = time.perf_counter() - t0
 
         elapsed_s = time.perf_counter() - t0
-        candidates = []
-        if final_out is not None:
-            for cand in final_out.outputs:
-                thinking, code = parse_gemma4_output(cand.text)
-                candidates.append(
-                    {
-                        "thinking": thinking,
-                        "code": code,
-                        "output_tokens": len(cand.token_ids),
-                    }
-                )
-        primary = candidates[0] if candidates else {"thinking": "", "code": "", "output_tokens": 0}
+        primary = {"thinking": "", "code": "", "output_tokens": 0}
+        finish_reason = None
+        if final_out is not None and final_out.outputs:
+            cand = final_out.outputs[0]
+            thinking, code = parse_gemma4_output(cand.text)
+            finish_reason = getattr(cand, "finish_reason", None)
+            primary = {
+                "thinking": thinking,
+                "code": code,
+                "output_tokens": len(cand.token_ids),
+            }
         ttft_val = ttft_s if ttft_s is not None else elapsed_s
         decode_tps = round(
             max(primary["output_tokens"] - 1, 1) / max(elapsed_s - ttft_val, 1e-4), 1
@@ -428,8 +427,7 @@ class TuneVLMComposer:
             "speculative": config.speculative_method,
             "thinking": primary["thinking"],
             "code": primary["code"],
-            "altCode": candidates[1]["code"] if len(candidates) > 1 else None,
-            "candidates": candidates,
+            "finishReason": finish_reason,
             "ttftMs": round(ttft_val * 1000),
             "totalMs": round(elapsed_s * 1000),
             "decodeTokPerSec": decode_tps,
@@ -446,9 +444,9 @@ class TuneVLMComposer:
         yield {"type": "stage", "step": 0, "label": "Encoding multimodal input"}
 
         vllm_req = _build_vllm_request(req, self.processor)
-        temp = config.temperature if (config.temperature > 0 or req.num_candidates > 1) else 0.0
+        temp = config.temperature if config.temperature > 0 else 0.0
         params = SamplingParams(
-            n=req.num_candidates,
+            n=1,
             temperature=temp,
             top_p=config.top_p if temp > 0 else 1.0,
             top_k=config.top_k if temp > 0 else -1,
@@ -462,15 +460,16 @@ class TuneVLMComposer:
         sent_thinking_len = 0
         sent_code_len = 0
         in_code_stage = False
-        final_out = None
+        final_outputs: dict[int, Any] = {}
 
         yield {"type": "stage", "step": 1, "label": "Gemma 4 planning arrangement"}
 
         async for out in self.engine.generate(vllm_req, params, req_id):
-            final_out = out
             if not out.outputs:
                 continue
-            cand0 = out.outputs[0]
+            for cand in out.outputs:
+                final_outputs[cand.index] = cand
+            cand0 = final_outputs.get(0) or out.outputs[0]
             text = cand0.text
             if ttft_s is None and len(cand0.token_ids) > 0:
                 ttft_s = time.perf_counter() - t0
@@ -512,12 +511,14 @@ class TuneVLMComposer:
         elapsed_s = time.perf_counter() - t0
         candidates = []
         out_tokens = 0
-        if final_out is not None:
-            for i, cand in enumerate(final_out.outputs):
-                if i == 0:
-                    out_tokens = len(cand.token_ids)
-                thinking, code = parse_gemma4_output(cand.text)
-                candidates.append({"thinking": thinking, "code": code})
+        finish_reason = None
+        for idx in sorted(final_outputs.keys()):
+            cand = final_outputs[idx]
+            if idx == 0:
+                out_tokens = len(cand.token_ids)
+                finish_reason = getattr(cand, "finish_reason", None)
+            thinking, code = parse_gemma4_output(cand.text)
+            candidates.append({"thinking": thinking, "code": code})
 
         primary = candidates[0] if candidates else {"thinking": "", "code": ""}
         ttft_val = ttft_s if ttft_s is not None else elapsed_s
@@ -526,7 +527,7 @@ class TuneVLMComposer:
             "type": "done",
             "thinking": primary["thinking"],
             "code": primary["code"],
-            "altCode": candidates[1]["code"] if len(candidates) > 1 else None,
+            "finishReason": finish_reason,
             "ttftMs": round(ttft_val * 1000),
             "totalMs": round(elapsed_s * 1000),
             "decodeTokPerSec": decode_tps,
@@ -538,21 +539,25 @@ class TuneVLMComposer:
 
 @app.function(
     image=stems_image,
-    cpu=4.0,
-    memory=4096,
-    env={SETTINGS_ENV: config.model_dump_json()},
+    cpu=8.0,
+    memory=6144,
+    env={
+        SETTINGS_ENV: config.model_dump_json(),
+        "STRUDEL_SAMPLE_RATE": "24000",
+        "STEM_CONCURRENCY": "6",
+    },
     volumes={"/hf-cache": hf_cache},
     scaledown_window=180,
-    timeout=120,
+    timeout=180,
 )
 @modal.concurrent(max_inputs=4)
-def render_stems_cpu(code: str, seconds: float = 28.0) -> dict[str, Any]:
+def render_stems_cpu(code: str, seconds: float = 28.0, refresh: bool = False) -> dict[str, Any]:
     """Render full mix + isolated Superdough stems to compact 128kbps MP3s + PCM peaks."""
     clean_code = code.strip()
     clamped_sec = max(8.0, min(35.0, float(seconds)))
     code_hash = _stems_cache_hash(clean_code, clamped_sec)
 
-    cached = stems_dict.get(f"manifest:{code_hash}")
+    cached = None if refresh else stems_dict.get(f"manifest:{code_hash}")
     if isinstance(cached, dict) and cached.get("ok"):
         return {"hash": code_hash, "cache": "hit", **cached}
 
@@ -568,7 +573,7 @@ def render_stems_cpu(code: str, seconds: float = 28.0) -> dict[str, Any]:
             text=True,
             capture_output=True,
             cwd="/app",
-            timeout=105,
+            timeout=155,
         )
         if proc.returncode != 0:
             err_msg = (proc.stderr or proc.stdout or "Stem rendering failed").strip()
@@ -590,7 +595,7 @@ def render_stems_cpu(code: str, seconds: float = 28.0) -> dict[str, Any]:
             if st.get("file"):
                 wav_names.append(st["file"])
 
-        def encode_mp3(wav_name: str) -> tuple[str, bytes]:
+        def encode_mp3(wav_name: str) -> None:
             mp3_name = wav_name.rsplit(".", 1)[0] + ".mp3"
             wav_path = tmp_dir / wav_name
             mp3_path = tmp_dir / mp3_name
@@ -611,13 +616,10 @@ def render_stems_cpu(code: str, seconds: float = 28.0) -> dict[str, Any]:
                 check=True,
                 timeout=30,
             )
-            return mp3_name, mp3_path.read_bytes()
+            stems_dict[f"file:{code_hash}:{mp3_name}"] = mp3_path.read_bytes()
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            encoded = list(pool.map(encode_mp3, wav_names))
-
-        for mp3_name, mp3_bytes in encoded:
-            stems_dict[f"file:{code_hash}:{mp3_name}"] = mp3_bytes
+            list(pool.map(encode_mp3, wav_names))
 
         if manifest.get("mix", {}).get("file"):
             manifest["mix"]["file"] = manifest["mix"]["file"].rsplit(".", 1)[0] + ".mp3"
@@ -626,13 +628,15 @@ def render_stems_cpu(code: str, seconds: float = 28.0) -> dict[str, Any]:
                 st["file"] = st["file"].rsplit(".", 1)[0] + ".mp3"
 
         stems_dict[f"manifest:{code_hash}"] = manifest
-
-        after_count = sum(1 for _ in asset_cache.iterdir()) if asset_cache.exists() else 0
-        if after_count > before_count:
-            hf_cache.commit()
-
         return {"hash": code_hash, "cache": "miss", **manifest}
     finally:
+        # Persist any newly fetched soundfonts even if a cold render timed out partway through
+        after_count = sum(1 for _ in asset_cache.iterdir()) if asset_cache.exists() else 0
+        if after_count > before_count:
+            try:
+                hf_cache.commit()
+            except Exception:
+                pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -660,14 +664,14 @@ def web():
     @service.post("/v1/stems")
     async def render_stems(body: StemsRequest):
         code_hash = _stems_cache_hash(body.code, body.seconds)
-        cached = await stems_dict.get.aio(f"manifest:{code_hash}")
+        cached = None if body.refresh else await stems_dict.get.aio(f"manifest:{code_hash}")
         if isinstance(cached, dict) and cached.get("ok"):
             return JSONResponse(
                 {"hash": code_hash, **cached},
                 headers={"X-Strudel-Cache": "hit"},
             )
         try:
-            result = await render_stems_cpu.remote.aio(body.code, body.seconds)
+            result = await render_stems_cpu.remote.aio(body.code, body.seconds, body.refresh)
             cache_status = result.pop("cache", "miss")
             return JSONResponse(result, headers={"X-Strudel-Cache": cache_status})
         except Exception as exc:
@@ -693,8 +697,10 @@ def web():
         if range_hdr:
             m = re.match(r"bytes=(\d*)-(\d*)", range_hdr)
             if m:
-                start = int(m.group(1)) if m.group(1) else 0
-                end = min(total - 1, int(m.group(2))) if m.group(2) else total - 1
+                start = int(m[1]) if m[1] else max(0, total - int(m[2] or 0))
+                end = min(total - 1, int(m[2])) if m[1] and m[2] else total - 1
+                if start > end:
+                    return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
                 if 0 <= start <= end < total:
                     chunk = bytes(data[start : end + 1])
                     return Response(

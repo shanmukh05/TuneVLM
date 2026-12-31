@@ -47,32 +47,30 @@ const SAMPLE_MEDIA: Array<{
 }> = [
   {
     kind: "video",
-    label: "Neon Kettle Clip (25s · 5 cuts)",
-    fileName: "2b_px_4107188.mp4",
-    url: withBasePath("/audit/videos/2b_px_4107188.mp4"),
+    label: "Twilight Skyline Drone (18s · 2 cuts)",
+    fileName: "js_vid_07_night_drone.mp4",
+    url: withBasePath("/audit/videos/js_vid_07_night_drone.mp4"),
     mime: "video/mp4",
   },
   {
     kind: "video",
-    label: "Indie Office & Road Clip (24s)",
-    fileName: "2b_v2m_feW0nCaPnCQ.mp4",
-    url: withBasePath("/audit/videos/2b_v2m_feW0nCaPnCQ.mp4"),
+    label: "Sunset Dragon Reveal (18s · 6 cuts)",
+    fileName: "js_vid_12_sunset_dragon.mp4",
+    url: withBasePath("/audit/videos/js_vid_12_sunset_dragon.mp4"),
     mime: "video/mp4",
   },
   {
     kind: "image",
-    label: "Unsplash Scene Photo",
-    fileName: "2a_unsplash_lite_hnzijjZAgIg_i0.jpg",
-    url: withBasePath("/audit/media/images/2a_unsplash_lite_hnzijjZAgIg_i0.jpg"),
+    label: "Hokusai · The Great Wave",
+    fileName: "js_img_01_great_wave.jpg",
+    url: withBasePath("/audit/images/js_img_01_great_wave.jpg"),
     mime: "image/jpeg",
   },
   {
     kind: "image",
-    label: "Pexels Street Photo",
-    fileName: "2a_pexels_sharp_327ac03d0e39cb18b2494628ec3575cc_i0.jpg",
-    url: withBasePath(
-      "/audit/media/images/2a_pexels_sharp_327ac03d0e39cb18b2494628ec3575cc_i0.jpg",
-    ),
+    label: "Shinjuku Neon Night",
+    fileName: "js_img_07_tokyo_neon.jpg",
+    url: withBasePath("/audit/images/js_img_07_tokyo_neon.jpg"),
     mime: "image/jpeg",
   },
 ];
@@ -295,6 +293,7 @@ export function StartLauncher({
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
+                  e.target.value = "";
                   if (f) void handleFile(f, "video");
                 }}
               />
@@ -308,6 +307,7 @@ export function StartLauncher({
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
+                  e.target.value = "";
                   if (f) void handleFile(f, "image");
                 }}
               />
