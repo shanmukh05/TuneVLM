@@ -1,5 +1,7 @@
 # TuneVLM — Multimodal Strudel Music Generation (Gemma 4 12B)
 
+[Try TuneVLM](https://tinkerability.com/tunevlm)
+
 > **V1 Archive:** The original LFM3-1.7B text-only Strudel pipeline lives in the separate `TuneLM` repository.
 
 TuneVLM is an end-to-end multimodal data curation, verification, QA, post-training, and evaluation repository for training **[`google/gemma-4-12B-it`](https://huggingface.co/google/gemma-4-12B-it)** to compose executable **[Strudel](https://strudel.cc/)** live-coding music from **Text Briefs**, **4-Turn Edits**, **Photographs/Artwork**, and **Silent 1 FPS Videos with Scene Cuts**.
