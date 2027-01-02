@@ -111,7 +111,7 @@ export function StudioHeader({
               },
               {
                 label: "Repo",
-                href: "https://github.com/shanmukh05/TuneVLM",
+                href: "https://github.com/Tinkerability/TuneVLM",
               },
             ].map((link) => (
               <a
